@@ -323,7 +323,7 @@ Run recovery ownership (requires explicit unattended permission):
 ## Structured provider lane
 
 - `docs/structured-providers.md`: plan, plugin contract (a verbatim copy of `types.ts`), slice 1 boundaries and evidence;
-  `docs/research/codex-app-server-2026-10-26/` holds the protocol brief and seam maps it was built from.
+  `docs/research/codex-app-server-2026-10-26/` holds the protocol brief and plugin-abstraction notes it was built from.
 - `docs/structured-cutover.md`: the cutover plan and record (session host relay, Claude plugin, per-session processes, default
   transport and migration, re-adoption across restarts, questions and images, the flip procedure, proof evidence, review rounds).
   `docs/research/claude-headless-2026-10-26/` holds the Claude protocol brief and probe transcripts;

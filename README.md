@@ -6,7 +6,7 @@ The backend runs on the Linux box and stays authoritative. The frontend is a thi
 
 ## What it does
 
-- discovers active projects from one parent directory
+- serves the projects listed in config (no implicit project discovery)
 - indexes Codex and Claude local histories into a project/provider/conversation tree
 - binds a selected conversation to its provider's structured interface (Codex app-server, Claude headless stream-json), run by a session host process that outlives a backend restart
 - sends user input to the bound agent session without exposing terminal control directly
@@ -45,10 +45,8 @@ packages/
   shared/   shared types between backend and frontend
 config/
   agent-console.example.json
-scripts/
-  generate-password-hash.mjs
-/docs/
-  architecture.md
+scripts/     password hash, coordination helper, worktree sweep, opt-in provider proofs
+docs/        architecture, file index, test guidance, design notes
 ```
 
 ## Ubuntu setup
@@ -215,7 +213,3 @@ If a transcript schema changes and the parser cannot fully normalize it:
 - multi-user collaboration
 - arbitrary terminal multiplexing unrelated to Codex/Claude
 - cloud-hosted backend
-
-## Notes on validation in this environment
-
-The repo is structured to be runnable with the declared dependencies and tests, but the actual Codex CLI / Claude Code binaries and vendor-local state layouts still need to exist on the target Ubuntu host for end-to-end verification.

@@ -22,10 +22,3 @@ export function toPosixPath(input: string): string {
 export function samePath(a: string, b: string): boolean {
   return path.resolve(a) === path.resolve(b);
 }
-
-export function safeSlug(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'project';
-}

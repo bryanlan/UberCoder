@@ -1,4 +1,4 @@
-import { asNumber, asString, isRecord } from './readers.js';
+import { asNumber, asString } from './readers.js';
 
 /** The kind the Console files a tool call under, from the `kind` ACP gives it. */
 export function itemKindForTool(kind: unknown, title: unknown): 'command' | 'file_change' | 'mcp' | 'search' | 'other' {
@@ -81,8 +81,4 @@ export function completedToolCall(update: Record<string, unknown>, isUpdate: boo
   seen.add(id);
   const title = asString(update.title);
   return { id, kind: itemKindForTool(update.kind, title), ...(title ? { title } : {}) };
-}
-
-export function usageMeta(update: Record<string, unknown>): Record<string, unknown> | undefined {
-  return isRecord(update._meta) ? update._meta : undefined;
 }
