@@ -11,7 +11,7 @@ By October 18, 2026 the repositories held 773 local branches, because worktree r
 A worktree directory is a view of a branch. Removing a worktree keeps its branch, so committed work survives; branches follow their own rule under [Branches](#branches). The sweep keeps a directory when any of the following applies:
 
 - **Someone is using it.** An assignment that announced the checkout has a running process, or is active or waiting and recorded no process to check. A process whose working directory, executable, open files or arguments point inside it also counts.
-- **Console could resume its session.** An announcing assignment has a restorable binding, including a pending launch, but no process runs in the worktree. The sweep reports it as `resumable`.
+- **Console could resume its session.** An announcing assignment that is not finished (for example `disconnected`) has a restorable binding, including a pending launch, but no process runs in the worktree. The sweep reports it as `resumable`. A *finished* assignment never holds a worktree this way (Bryan, 2026-11-29: when a session is finished, its work goes to main or not, and the worktree goes either way).
 - **It was used recently.** Commits, Git index changes, edited files or cache writes happened within the last 24 hours.
 - **It holds something a branch does not reproduce.** Uncommitted or untracked files, ignored files outside build caches, a detached HEAD, a Git operation in progress, worktree-private Git state (for example `config.worktree`), commits reachable only from its HEAD reflog, or index entries marked assume-unchanged or skip-worktree.
 - **It is parked.** `git worktree lock --reason "<why>" <path>` excludes it permanently.
@@ -21,13 +21,28 @@ A worktree directory is a view of a branch. Removing a worktree keeps its branch
 
 | Condition | Action |
 |---|---|
-| Nothing above applies, and every announcing assignment is finished or ended with no resumable session | Remove the directory, keep the branch |
+| Nothing above applies, every announcing assignment is finished, and the branch tip is already in another branch | Remove the directory, keep the branch |
+| Nothing above applies, every announcing assignment is finished, and the worktree holds uncommitted files or commits no other branch has | **Retire** it: see [Retiring a finished worktree](#retiring-a-finished-worktree) |
 | Nothing above applies, the worktree was never announced, and its branch tip is already in another branch | Remove the directory, keep the branch |
 | Kept for any reason except current use, recent activity, lock or scope | Delete build caches only: ignored directories with a valid `CACHEDIR.TAG` (Cargo `target/`) |
 
 A `resumable` worktree therefore keeps its directory but loses its build caches after 24 idle hours. A resumed session rebuilds them, which costs compile time but no work.
 
-Removal first renames the worktree to `.retiring-<name>-<pid>-<start>` beside it, so no agent can open it by its known path. Then it checks again and lets `git worktree remove` delete it. If anything changed, the worktree moves back. A sweep interrupted after the rename leaves a `.retiring-*` worktree; the next applying sweep moves it back.
+### Retiring a finished worktree
+
+A worktree held only by finished assignments goes away even when it holds work. The sweep first saves the work to `origin`:
+
+1. Refuse when a worktree path or its branch looks like a business-plan file, or the repository is one Bryan manages by hand (`RETIRE_EXCLUDED_REPOS` in the script: waltium-planner, waltium-calc-engine, youtube-topic-maker, waltiumweb, workflow_optimizer). There the sweep keeps its older behaviour: a finished assignment's restorable session still holds the worktree, and nothing is pushed.
+2. Skip the repository when it has no `origin` remote, and keep every protection above that no push can satisfy: detached HEAD, Git operation in progress, private Git state, reflog-only commits, hidden index entries, ignored local files, lock and the 24-hour cooldown.
+3. Refuse (outcome `refused`, worktree kept) when an uncommitted path is a symbolic link, when an untracked file looks like a secret (`.env`, keys, names with `token`, `secret`, `password`, `credential`), data or client material (spreadsheets, databases, PDFs, `ledger`, `bank`, `client`, `.scratch*`), or when the uncommitted files exceed 25 MB. The sweep pushes untracked files to `origin` automatically, so these refusals are the only gate on what it publishes; a human decides about refused worktrees.
+4. Commit uncommitted work (never ignored files) to a temporary branch in the quarantined worktree with hooks off, push it as `snapshot/<worktree-name>-<yyyymmdd>` (with a short-sha suffix when the name is taken), and push the worktree's own branch when `origin` lacks its commits (a fast-forward only; never a force; hooks off with `--no-verify`, because this is a backup, not a release).
+5. Confirm each push by reading the ref back with `git ls-remote`, then `git worktree remove` (never `--force`).
+6. Delete the local snapshot branch, and the worktree's own branch when `origin` holds its tip and its reflog names nothing else. Otherwise the branch stays.
+7. On any failure the worktree moves back to its path on its original branch with its files as they were, and the next run tries again. Push and `ls-remote` calls have a two-minute timeout and never prompt for credentials.
+
+Each retired branch that is not in the default branch is listed as `retiredUnmerged` in the report, in `summarize()` and in the scheduler summary (`retired_unmerged`, `follow_up`), and appended to `~/.local/share/agent-console/worktree-sweep/retired-unmerged.jsonl`. Merging it to main or dropping it is a human or chief-of-staff decision; the sweep decides neither. The report's `recovery` command fetches the pushed branch and re-creates the worktree.
+
+Removal first renames the worktree to `.retiring-<name>-<pid>-<start>` beside it, so no agent can open it by its known path. Then it checks again and lets `git worktree remove` delete it. If anything changed, the worktree moves back. A sweep interrupted after the rename leaves a `.retiring-*` worktree; the next applying sweep moves it back. Retirement uses the same rename.
 
 Cache deletion refuses links, mounts, other devices, tracked or untracked files and protected names (`.git`, `.env*`, `.venv`, `venv`) anywhere below the cache, and any cache holding `pyvenv.cfg`. Its final walk also skips a cache when anything inside was written in the last 24 hours, which catches rewrites that leave directory times unchanged.
 
@@ -82,7 +97,7 @@ The Waltium scheduler runs `sweep --apply` hourly. It uses the main checkout so 
 - Use one worktree per assignment per repository, and reuse it across tasks: commit, then `git switch -c <next-branch>` in the same directory.
 - A replacement lane takes over its predecessor's worktree only when its lead hands it over.
 - Announce the checkout with `agent_coordination update` so the sweep can tell when you are done.
-- Commit before stopping, even as a WIP commit. Uncommitted work keeps a worktree forever and is lost if the machine fails.
+- Commit and push before stopping, even as a WIP commit. A finished session no longer holds its worktree: once your assignment is finished the sweep snapshots and pushes uncommitted work and unpushed commits to `origin`, then removes the directory. Decide whether your branch goes to main before you finish.
 - Never delete a worktree with `rm -rf`. Use `git worktree remove <path>` (without `--force`) for your own finished worktree, or leave it for the sweep.
 - Park a worktree that must stay with `git worktree lock --reason`.
 - Before retiring a worktree with uncommitted work you are not integrating, commit it to `snapshot/<lane>`. The sweep deletes the snapshot once its base reaches the default branch or after 30 days.

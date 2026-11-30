@@ -6,13 +6,17 @@ export interface BranchResult {
   state: string; action: 'none' | 'delete'; reason: string; witness?: { ref: string; sha: string } | null;
   outcome?: string; recovery?: string;
 }
+export interface RetiredBranch {
+  branch: string; sha: string; remote: string; pushed: Array<{ ref: string; sha: string }>; merged: boolean; localBranchDeleted: boolean;
+}
 export interface WorktreeResult {
-  path: string; main: string; branch?: string; state: string; action: 'none' | 'remove' | 'reclaim-cache'; reason: string;
-  outcome?: string; recovery?: string; reclaimedBytes?: number; cacheRoots?: string[]; localFiles?: string[]; owner?: string;
+  path: string; main: string; branch?: string; state: string; action: 'none' | 'remove' | 'reclaim-cache' | 'retire'; reason: string;
+  outcome?: string; recovery?: string;
+  retired?: RetiredBranch; reclaimedBytes?: number; cacheRoots?: string[]; localFiles?: string[]; owner?: string;
 }
 export interface SweepReport {
   startedAt: string; apply: boolean; cooldownHours: number; usable: boolean; consoleState: string; processVisibility: string;
-  worktrees: WorktreeResult[]; branches: BranchResult[]; restored: Array<{ path: string; outcome: string }>; file: string;
+  worktrees: WorktreeResult[]; retiredUnmerged: Array<RetiredBranch & { main: string; path: string }>; branches: BranchResult[]; restored: Array<{ path: string; outcome: string }>; file: string;
   scratch: Array<{ path: string; root: string; state: string; action: 'none' | 'reclaim-cache'; reason: string; outcome?: string; reclaimedBytes?: number }>;
   docker: {
     available: boolean; reason?: string;

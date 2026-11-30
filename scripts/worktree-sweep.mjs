@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Inventory and guarded cleanup of agent-created Git worktrees. Contract: docs/worktree-lifecycle.md.
-// Reads Console state read-only; never deletes uncommitted work, unknown local files or a branch
-// whose commits no kept ref holds.
+// Reads Console state read-only. It retires a worktree held only by finished assignments by saving
+// its uncommitted work and unpushed commits to origin first; it never deletes unknown local files,
+// unpushed work or a branch whose commits no kept ref holds.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +32,15 @@ const BUILD_CACHE_HOURS = 168;
 const DAY = 24 * HOUR;
 // Branches that preserve uncommitted work from a retired worktree. They expire once the work they
 // were saved on top of reaches the default branch, or after SNAPSHOT_EXPIRY_DAYS.
+// Repositories and paths that Bryan manages by hand. The sweep keeps its pre-retirement behaviour
+// there: it never snapshots or pushes, and a finished assignment's resumable session still holds the worktree.
+const RETIRE_EXCLUDED_REPOS = new Set(['waltium-planner', 'waltium-calc-engine', 'youtube-topic-maker', 'waltiumweb', 'workflow_optimizer']);
+const RETIRE_EXCLUDED_PATHS = /business[-_ ]?plan|bizplan/i;
+// A retirement pushes uncommitted files to origin, so it refuses secrets, client-looking data and large drops.
+const RETIRE_SECRET_NAME = /(^|\/)(\.env($|\.)|\.netrc|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx|kdbx))$|credential|secret|password|token/i;
+const RETIRE_DATA_NAME = /\.(csv|xlsx?|ods|sqlite3?|db|pdf|docx?|zip|tar|tgz)$|(^|\/)\.scratch|ledger|bank|statement|client/i;
+const RETIRE_MAX_BYTES = 25 * 1024 * 1024;
+const NETWORK_TIMEOUT_MS = 120_000;
 const SNAPSHOT_PREFIXES = ['snapshot/', 'worktree-snapshot/'];
 export const SNAPSHOT_EXPIRY_DAYS = 30;
 
@@ -155,11 +165,11 @@ function consoleOwners(snapshot) {
     const running = Boolean(assignment.processStart) && processStart(assignment.pid) === assignment.processStart;
     if (open) why.push(`assignment is ${assignment.status}`);
     if (running) why.push('assignment process is running');
-    if (restorable.has(`${assignment.provider}:${assignment.nativeSessionId}`) || restorableIds.has(pending.get(assignment.id))) {
-      why.push('Console can resume its session');
-    }
+    const restorableSession = restorable.has(`${assignment.provider}:${assignment.nativeSessionId}`) || restorableIds.has(pending.get(assignment.id));
+    // A finished assignment no longer holds its worktree, whatever Console could still restore (Bryan, 2026-11-29).
+    if (restorableSession && assignment.status !== 'finished') why.push('Console can resume its session');
     const live = running || (open && !assignment.processStart);
-    return [assignment.id, { id: assignment.id, description: assignment.description, status: assignment.status, consumer: why, live }];
+    return [assignment.id, { id: assignment.id, description: assignment.description, status: assignment.status, consumer: why, live, restorableSession }];
   }));
   return snapshot.scopes.map((scope) => ({ checkout: realpathOrSelf(scope.checkout), assignment: assignments.get(scope.assignmentId) }))
     .filter((row) => row.assignment);
@@ -363,6 +373,8 @@ export function inspectWorktree(repository, entry) {
   for (const change of status.changed) activity = Math.max(activity, mtimeMs(path.join(worktree, change.file)));
   for (const cacheRoot of facts.cacheRoots) activity = Math.max(activity, cacheActivity(path.join(worktree, cacheRoot)));
   facts.activityMs = activity;
+  facts.pushRemote = git(repository.main, ['remote']).split('\n').includes('origin') ? 'origin' : null;
+  facts.retireExcluded = RETIRE_EXCLUDED_REPOS.has(path.basename(repository.main)) || RETIRE_EXCLUDED_PATHS.test(`${worktree} ${facts.branch ?? ''}`);
   facts.containedIn = [];
   if (!facts.detached && facts.head) {
     const refs = git(repository.main, ['for-each-ref', '--contains', facts.head, '--format=%(refname)', 'refs/heads/', 'refs/remotes/']).split('\n');
@@ -388,6 +400,10 @@ export function classify(facts, now, cooldownMs) {
   if (facts.privateState.length) return { state: 'private-git-state', action: reclaim, reason: `Worktree Git directory holds ${facts.privateState.join(', ')}.` };
   if (facts.reflogOnly) return { state: 'reflog-only-commits', action: reclaim, reason: 'Its HEAD history holds commits no ref contains.' };
   if (facts.hiddenIndex) return { state: 'hidden-index', action: reclaim, reason: 'Index has assume-unchanged or skip-worktree entries.' };
+  // Every owner is finished: save what the branch alone does not hold to origin, then remove the directory.
+  if (facts.owner === 'released' && facts.pushRemote && !facts.retireExcluded && !facts.localFiles.length && (facts.changed || !facts.containedIn.length)) {
+    return { state: 'retire', action: 'retire', reason: `${facts.changed ? `${facts.changed} uncommitted paths and ` : ''}${facts.containedIn.length ? 'branch' : 'unmerged branch'} commits are pushed to ${facts.pushRemote} first; owners are finished.` };
+  }
   if (facts.changed) return { state: 'dirty', action: reclaim, reason: `${facts.changed} uncommitted or untracked paths.` };
   if (facts.localFiles.length) return { state: 'local-files', action: reclaim, reason: `Ignored local files: ${facts.localFiles.slice(0, 5).join(', ')}${facts.localFiles.length > 5 ? ', …' : ''}` };
   if (facts.owner === 'released') return { state: 'removable', action: 'remove', reason: 'Owning assignments finished or ended and no session can resume.' };
@@ -415,6 +431,9 @@ function assess(options, repository, entry, signals, consolePath = entry.path) {
   facts.ownQuarantine = consolePath !== entry.path;
   const announced = signals.owners.filter((row) => row.worktree === consolePath);
   for (const row of announced) {
+    if (row.assignment.status === 'finished' && row.assignment.restorableSession && facts.retireExcluded) {
+      facts.resumers.push(`Console can resume its session (${row.assignment.id.slice(0, 8)} ${row.assignment.description.slice(0, 60)}); this repository is managed by hand`);
+    }
     if (!row.assignment.consumer.length) continue;
     (row.assignment.live ? facts.consumers : facts.resumers)
       .push(`${row.assignment.consumer.join(', ')} (${row.assignment.id.slice(0, 8)} ${row.assignment.description.slice(0, 60)})`);
@@ -863,6 +882,121 @@ function removeWorktree(options, repository, entry) {
   }
 }
 
+const networkEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes -o ConnectTimeout=30' };
+const gitNetwork = (cwd, args) => git(cwd, args, { env: networkEnv, timeout: NETWORK_TIMEOUT_MS });
+
+// Refuses to publish uncommitted paths that look like secrets, client data, links or bulk drops.
+function checkSnapshotContent(worktree) {
+  const status = parseStatus(git(worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all']));
+  let bytes = 0;
+  for (const { code, file } of status.changed) {
+    const stat = fs.lstatSync(path.join(worktree, file), { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) throw new Refusal(`${file} is a symbolic link`);
+    // Files Git already tracks are in the repository; only new files can publish something new.
+    const added = code === '??' || code[0] === 'A';
+    if (added && RETIRE_SECRET_NAME.test(file)) throw new Refusal(`${file} looks like a secret`);
+    if (added && RETIRE_DATA_NAME.test(file)) throw new Refusal(`${file} is untracked and looks like data or client material`);
+    bytes += stat?.isFile() ? stat.size : 0;
+  }
+  if (bytes > RETIRE_MAX_BYTES) throw new Refusal(`uncommitted files total ${Math.round(bytes / 1e6)} MB`);
+}
+
+const remoteSha = (main, remote, ref) => gitNetwork(main, ['ls-remote', remote, `refs/heads/${ref}`]).split('\t')[0].trim() || null;
+const hasCommit = (main, sha) => { try { git(main, ['cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+const contains = (main, ancestor, descendant) => { try { git(main, ['merge-base', '--is-ancestor', ancestor, descendant]); return true; } catch { return false; } };
+
+// Pushes `sha` to a branch name nobody holds, or to `<name>-<short sha>` when that name is taken. Never forces.
+function pushNewBranch(main, remote, name, sha) {
+  for (const candidate of [name, `${name}-${sha.slice(0, 7)}`]) {
+    const existing = remoteSha(main, remote, candidate);
+    if (existing === sha) return candidate;
+    if (existing) continue;
+    gitNetwork(main, ['push', '--no-verify', remote, `${sha}:refs/heads/${candidate}`]);
+    if (remoteSha(main, remote, candidate) !== sha) throw new Error(`${remote} does not show ${candidate} at ${sha.slice(0, 7)} after the push`);
+    return candidate;
+  }
+  throw new Error(`${name} is taken on ${remote} by other commits`);
+}
+
+// Retires a worktree whose owners are all finished: commits uncommitted work to a snapshot branch,
+// pushes it and the worktree's branch to origin, verifies both, then removes the directory.
+// Any failure puts the worktree back; the next run tries again.
+function retireWorktree(options, repository, entry) {
+  const { main } = repository;
+  const quarantine = path.join(path.dirname(entry.path), `.retiring-${path.basename(entry.path)}-${process.pid}-${processStart(process.pid)}`);
+  if (fs.existsSync(quarantine)) throw new Error(`${quarantine} already exists`);
+  assertNoMountsWithin(entry.path);
+  git(repository.main, ['worktree', 'move', entry.path, quarantine]);
+  options.onQuarantine?.(quarantine);
+  const check = reassess(options, repository, { ...entry, path: quarantine }, entry.path);
+  const branch = entry.branch.replace(/^refs\/heads\//, '');
+  const tip = entry.head;
+  const date = new Date(options.now).toISOString().slice(0, 10).replaceAll('-', '');
+  const snapshotName = `snapshot/${path.basename(entry.path)}-${date}`;
+  const remote = check.pushRemote;
+  const pushed = [];
+  let snapshotBranch;
+  try {
+    if (check.action !== 'retire') throw new Skip(`now ${check.state} (${check.reason})`);
+    if (check.changed) {
+      checkSnapshotContent(quarantine);
+      snapshotBranch = `snapshot-retire-${process.pid}`;
+      const hooksOff = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=worktree-sweep', '-c', 'user.email=worktree-sweep@localhost'];
+      git(quarantine, [...hooksOff, 'switch', '-q', '-c', snapshotBranch]);
+      git(quarantine, [...hooksOff, 'add', '-A']);
+      git(quarantine, [...hooksOff, 'commit', '-q', '--no-verify', '-m', `Snapshot of ${branch} saved by the worktree sweep: owners finished`]);
+      const snapshotSha = git(quarantine, ['rev-parse', 'HEAD']).trim();
+      pushed.push({ ref: pushNewBranch(main, remote, snapshotName, snapshotSha), sha: snapshotSha, snapshot: true });
+    }
+    // The branch itself: pushed when origin holds none of its commits and the push is a fast-forward.
+    const remoteBranch = remoteSha(main, remote, branch);
+    if (remoteBranch === tip || (remoteBranch && hasCommit(main, remoteBranch) && contains(main, tip, remoteBranch))) {
+      pushed.push({ ref: branch, sha: remoteBranch, branch: true });
+    } else if (!remoteBranch || (hasCommit(main, remoteBranch) && contains(main, remoteBranch, tip))) {
+      gitNetwork(main, ['push', '--no-verify', remote, `${tip}:refs/heads/${branch}`]);
+      if (remoteSha(main, remote, branch) !== tip) throw new Error(`${remote} does not show ${branch} at ${tip.slice(0, 7)} after the push`);
+      pushed.push({ ref: branch, sha: tip, branch: true });
+    } else if (!pushed.some((item) => item.snapshot)) {
+      pushed.push({ ref: pushNewBranch(main, remote, snapshotName, tip), sha: tip, snapshot: true });
+    }
+    const device = fs.lstatSync(quarantine).dev;
+    for (const root of check.disposableRoots) verifyDisposable(path.join(quarantine, root), device);
+    git(main, ['worktree', 'remove', quarantine]);
+  } catch (error) {
+    if (snapshotBranch && fs.existsSync(quarantine)) {
+      // Put the worktree back as it was: same branch, same files, nothing staged by us.
+      try {
+        git(quarantine, ['symbolic-ref', 'HEAD', entry.branch]);
+        git(quarantine, ['reset', '-q', '--mixed', tip]);
+        git(main, ['branch', '-D', '--', snapshotBranch]);
+        // The abandoned snapshot commit would otherwise sit only in the HEAD reflog, which keeps the worktree from ever retiring.
+        git(quarantine, ['reflog', 'expire', '--expire=never', '--expire-unreachable=now', 'HEAD']);
+      } catch { /* the next run sees a clean worktree on the snapshot branch and retries */ }
+    }
+    if (fs.existsSync(quarantine)) git(main, ['worktree', 'move', quarantine, entry.path]);
+    throw error;
+  }
+  // Local branches go only when origin holds their commits and their reflog names nothing else.
+  const deleted = [];
+  const onBranch = pushed.find((item) => item.branch);
+  const reflogCommits = () => { try { return git(main, ['reflog', 'show', '--format=%H', `refs/heads/${branch}`]).split('\n').filter(Boolean); } catch { return []; } };
+  const tracked = git(main, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/']).split('\n');
+  if (snapshotBranch) { try { git(main, ['branch', '-D', '--', snapshotBranch]); deleted.push(snapshotBranch); } catch { /* kept */ } }
+  if (onBranch && !tracked.includes(branch) && git(main, ['rev-parse', `refs/heads/${branch}`]).trim() === tip
+    && reflogCommits().every((commit) => hasCommit(main, commit) && contains(main, commit, onBranch.sha))) {
+    try { git(main, ['branch', '-D', '--', branch]); deleted.push(branch); } catch { /* kept */ }
+  }
+  return {
+    outcome: 'retired',
+    retired: {
+      branch, sha: tip, remote, pushed: pushed.map(({ ref, sha }) => ({ ref, sha })),
+      merged: ['refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master'].some((ref) => { try { git(main, ['rev-parse', '--verify', '-q', ref]); return contains(main, tip, ref); } catch { return false; } }),
+      localBranchDeleted: deleted.includes(branch),
+    },
+    recovery: `git -C ${shellQuote(main)} fetch ${remote} ${shellQuote(pushed.find((item) => item.snapshot)?.ref ?? branch)} && git -C ${shellQuote(main)} worktree add -b ${shellQuote(`${branch}-restored`)} -- ${shellQuote(entry.path)} FETCH_HEAD`,
+  };
+}
+
 // Moves worktrees left in quarantine by an interrupted sweep back to their original path.
 function restoreQuarantined(repositories) {
   const restored = [];
@@ -895,6 +1029,8 @@ function applyActions(options, repositories, results) {
       } else if (result.action === 'remove') {
         result.outcome = removeWorktree(options, repository, entry);
         if (result.outcome === 'removed') result.recovery = `git -C ${shellQuote(repository.main)} worktree add -- ${shellQuote(result.path)} ${shellQuote(result.branch)}`;
+      } else if (result.action === 'retire') {
+        Object.assign(result, retireWorktree(options, repository, entry));
       } else {
         result.reclaimedBytes = 0;
         const done = [];
@@ -971,10 +1107,15 @@ export function runSweep({ configPath, reportDir, summaryPath, apply = false, re
       consoleState: signals.snapshot.ok ? `schema ${signals.snapshot.version}` : signals.snapshot.reason,
       processVisibility: signals.scan.complete ? 'complete' : `incomplete: ${signals.scan.hidden.slice(0, 5).join(', ')}`,
       restored, worktrees: results, scratch,
+      retiredUnmerged: results.filter((item) => item.outcome === 'retired' && !item.retired.merged).map((item) => ({ main: item.main, path: item.path, ...item.retired })),
       branches: branches.map(({ main, branch, sha, committedAt, state, action, reason, witness, outcome, recovery }) => ({ main, branch, sha, committedAt, state, action, reason, witness, outcome, recovery })),
       docker: docker ? sweepDocker(docker, options, apply && usable) : { available: false, reason: 'not requested', volumes: [] },
     };
     report.file = writeReport(directory, report);
+    if (report.retiredUnmerged.length) {
+      // Reports rotate after 72 runs; this ledger lists every retired branch still awaiting a merge-or-drop decision.
+      fs.appendFileSync(path.join(directory, 'retired-unmerged.jsonl'), report.retiredUnmerged.map((item) => `${JSON.stringify({ at: report.startedAt, report: report.file, ...item })}\n`).join(''));
+    }
     if (summaryPath) writeSummary(summaryPath, report, startedAt);
     return report;
   } finally { release(); }
@@ -986,7 +1127,7 @@ export function summarize(report) {
   for (const item of report.worktrees) counts.set(item.state, (counts.get(item.state) ?? 0) + 1);
   lines.push(`${report.worktrees.length} linked worktrees: ${[...counts].map(([state, count]) => `${state} ${count}`).join(', ')}`);
   const planned = report.worktrees.filter((item) => item.action !== 'none');
-  lines.push(`Planned: remove ${planned.filter((item) => item.action === 'remove').length}, reclaim caches in ${planned.filter((item) => item.action === 'reclaim-cache').length}`);
+  lines.push(`Planned: retire ${planned.filter((item) => item.action === 'retire').length} (push, then remove), remove ${planned.filter((item) => item.action === 'remove').length}, reclaim caches in ${planned.filter((item) => item.action === 'reclaim-cache').length}`);
   const deletable = report.branches.filter((item) => item.action === 'delete');
   lines.push(`${report.branches.length} local branches: delete ${deletable.filter((item) => item.state === 'landed').length} landed and ${deletable.filter((item) => item.state === 'snapshot-expired').length} expired snapshots; keep ${report.branches.filter((item) => item.state === 'unlanded').length} unlanded and ${report.branches.filter((item) => item.state === 'snapshot').length} snapshots`);
   lines.push(`Tagged scratch directories: ${report.scratch.length}, idle ${report.scratch.filter((item) => item.action === 'reclaim-cache').length}, protected ${report.scratch.filter((item) => item.state === 'protected').length}`);
@@ -999,6 +1140,8 @@ export function summarize(report) {
     const items = allItems(report);
     const failed = items.filter((item) => item.outcome?.startsWith('failed'));
     lines.push(`Done: removed ${report.worktrees.filter((item) => item.outcome === 'removed').length}, deleted branches ${report.branches.filter((item) => item.outcome === 'deleted').length}, cache GB freed ${(bytes / 1e9).toFixed(1)} in worktrees and ${(scratchBytes / 1e9).toFixed(1)} in scratch, Docker volumes removed ${report.docker.volumes.filter((item) => item.outcome === 'removed').length}, skipped on recheck ${items.filter((item) => item.outcome?.startsWith('skipped')).length}, failed ${failed.length}`);
+    lines.push(`Retired ${report.worktrees.filter((item) => item.outcome === 'retired').length} finished worktrees after pushing them to origin; ${report.retiredUnmerged.length} branches are not in the default branch and need a merge-or-drop decision`);
+    for (const item of report.retiredUnmerged) lines.push(`  UNMERGED ${item.main} ${item.branch} (${item.sha.slice(0, 7)}) on ${item.remote}: ${item.pushed.map((ref) => ref.ref).join(', ')}`);
     for (const item of failed) lines.push(`  FAILED ${item.path ?? item.name ?? `${item.main} ${item.branch ?? 'branches'}`}: ${item.outcome}`);
     for (const item of items.filter((entry) => entry.outcome?.startsWith('refused'))) lines.push(`  REFUSED ${item.path}: ${item.outcome}`);
     for (const item of report.restored) lines.push(`  QUARANTINE ${item.path}: ${item.outcome}`);
@@ -1016,6 +1159,7 @@ const allItems = (report) => [...report.worktrees, ...report.restored, ...report
 function writeSummary(file, report, startedAt) {
   const items = report.worktrees;
   const removed = items.filter((item) => item.outcome === 'removed').length;
+  const retired = items.filter((item) => item.outcome === 'retired').length;
   const reclaimed = [...items, ...report.scratch].reduce((sum, item) => sum + (item.reclaimedBytes ?? 0), 0);
   const gb = (reclaimed / 1e9).toFixed(1);
   const volumes = report.docker.volumes.filter((item) => item.outcome === 'removed').length;
@@ -1030,18 +1174,19 @@ function writeSummary(file, report, startedAt) {
   const kept = items.filter((item) => ['dirty', 'local-files', 'unreleased', 'detached', 'git-operation', 'private-git-state', 'reflog-only-commits', 'hidden-index'].includes(item.state)).length;
   const status = !report.usable || failed.length ? 'failed' : 'updated';
   const dashboard = report.usable
-    ? `Removed ${removed} idle worktrees, ${landed} landed branches, ${snapshots} expired snapshot branches and ${volumes} orphaned Docker volumes and freed ${gb} GB of build caches; ${kept} worktrees kept for unsaved or unique content${failed.length ? `; ${failed.length} failed` : ''}.`
+    ? `Removed ${removed} idle worktrees, retired ${retired} finished worktrees (${report.retiredUnmerged.length} with unmerged branches pushed to origin), ${landed} landed branches, ${snapshots} expired snapshot branches and ${volumes} orphaned Docker volumes and freed ${gb} GB of build caches; ${kept} worktrees kept for unsaved or unique content${failed.length ? `; ${failed.length} failed` : ''}.`
     : `Changed nothing: ${report.consoleState.startsWith('schema') ? `process visibility ${report.processVisibility}` : report.consoleState}`;
   const summary = {
     job_key: process.env.WALTIUM_JOB_KEY ?? null, run_id: process.env.WALTIUM_RUN_ID ?? null,
     started_at: startedAt, finished_at: new Date().toISOString(), status, dashboard_summary: dashboard,
-    plain_english_summary: `${dashboard} The sweep checked ${items.length} agent worktrees across Console repositories and ${report.scratch.length} tagged directories in scratch space such as /tmp. ${protectedSummary}It deletes a local branch only after 24 idle hours when its commits are already in a kept branch (the default branch, a remote branch, a tag or a checked-out branch) and its reflog holds nothing else, and it deletes snapshot branches once their base reaches the default branch or after ${SNAPSHOT_EXPIRY_DAYS} days; ${report.branches.filter((item) => item.state === 'unlanded').length} branches with unlanded commits stay. It never deletes uncommitted work, ignored local files or a worktree a session can still resume. Docker: ${report.docker.available ? `${volumes} anonymous volumes no container used were removed and build cache unused for a week was ${report.docker.buildCache.outcome ?? 'left'}` : `skipped (${report.docker.reason})`}. ${refused.length ? `Safety checks blocked ${refused.length} planned cache deletions. ` : ''}The full report is ${report.file}.`,
+    plain_english_summary: `${dashboard} The sweep checked ${items.length} agent worktrees across Console repositories and ${report.scratch.length} tagged directories in scratch space such as /tmp. ${protectedSummary}It deletes a local branch only after 24 idle hours when its commits are already in a kept branch (the default branch, a remote branch, a tag or a checked-out branch) and its reflog holds nothing else, and it deletes snapshot branches once their base reaches the default branch or after ${SNAPSHOT_EXPIRY_DAYS} days; ${report.branches.filter((item) => item.state === 'unlanded').length} branches with unlanded commits stay. A worktree held only by finished assignments is retired: uncommitted work goes to a pushed snapshot branch and unpushed commits are pushed before the directory is removed, and each unmerged branch is listed for a merge-or-drop decision. It never deletes ignored local files, unpushed work or a worktree a live or disconnected session can still use, and it never pushes from repositories Bryan manages by hand. Docker: ${report.docker.available ? `${volumes} anonymous volumes no container used were removed and build cache unused for a week was ${report.docker.buildCache.outcome ?? 'left'}` : `skipped (${report.docker.reason})`}. ${refused.length ? `Safety checks blocked ${refused.length} planned cache deletions. ` : ''}The full report is ${report.file}.`,
     llm_usage: { provider: null, models: [], input_tokens: 0, output_tokens: 0, total_tokens: 0 },
     targets: [
       ...failed.map((item) => ({ path: item.path ?? item.name ?? `${item.main} ${item.branch ?? 'branches'}`, status: 'failed', plain_english_summary: item.outcome })),
       ...refused.map((item) => ({ path: item.path, status: 'refused', plain_english_summary: item.outcome })),
     ],
-    issues: failed.map((item) => `${item.path ?? item.name ?? `${item.main} ${item.branch ?? 'branches'}`}: ${item.outcome}`), follow_up: refused.map((item) => `${item.path}: ${item.outcome}`),
+    retired_unmerged: report.retiredUnmerged,
+    issues: failed.map((item) => `${item.path ?? item.name ?? `${item.main} ${item.branch ?? 'branches'}`}: ${item.outcome}`), follow_up: [...refused.map((item) => `${item.path}: ${item.outcome}`), ...report.retiredUnmerged.map((item) => `Retired but unmerged: ${item.main} ${item.branch} is on ${item.remote} as ${item.pushed.map((ref) => ref.ref).join(', ')}; merge to main or drop it.`)],
     report_file: report.file,
   };
   fs.writeFileSync(file, `${JSON.stringify(summary, null, 1)}\n`);
