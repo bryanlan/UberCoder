@@ -37,7 +37,7 @@ const DAY = 24 * HOUR;
 const RETIRE_EXCLUDED_REPOS = new Set(['waltium-planner', 'waltium-calc-engine', 'youtube-topic-maker', 'waltiumweb', 'workflow_optimizer']);
 const RETIRE_EXCLUDED_PATHS = /business[-_ ]?plan|bizplan/i;
 // A retirement pushes uncommitted files to origin, so it refuses secrets, client-looking data and large drops.
-const RETIRE_SECRET_NAME = /(^|\/)(\.env($|\.)|\.netrc|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx|kdbx))$|credential|secret|password|token/i;
+const RETIRE_SECRET_NAME = /(^|\/)(\.env(\.[^/]*)?|\.netrc|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx|kdbx))$|credential|secret|password|token/i;
 const RETIRE_DATA_NAME = /\.(csv|xlsx?|ods|sqlite3?|db|pdf|docx?|zip|tar|tgz)$|(^|\/)\.scratch|ledger|bank|statement|client/i;
 const RETIRE_MAX_BYTES = 25 * 1024 * 1024;
 const NETWORK_TIMEOUT_MS = 120_000;
@@ -401,7 +401,7 @@ export function classify(facts, now, cooldownMs) {
   if (facts.reflogOnly) return { state: 'reflog-only-commits', action: reclaim, reason: 'Its HEAD history holds commits no ref contains.' };
   if (facts.hiddenIndex) return { state: 'hidden-index', action: reclaim, reason: 'Index has assume-unchanged or skip-worktree entries.' };
   // Every owner is finished: save what the branch alone does not hold to origin, then remove the directory.
-  if (facts.owner === 'released' && facts.pushRemote && !facts.retireExcluded && !facts.localFiles.length && (facts.changed || !facts.containedIn.length)) {
+  if (facts.owner === 'released' && facts.owners.every((owner) => owner.status === 'finished') && facts.pushRemote && !facts.retireExcluded && !facts.localFiles.length && (facts.changed || !facts.containedIn.length)) {
     return { state: 'retire', action: 'retire', reason: `${facts.changed ? `${facts.changed} uncommitted paths and ` : ''}${facts.containedIn.length ? 'branch' : 'unmerged branch'} commits are pushed to ${facts.pushRemote} first; owners are finished.` };
   }
   if (facts.changed) return { state: 'dirty', action: reclaim, reason: `${facts.changed} uncommitted or untracked paths.` };
@@ -890,6 +890,7 @@ function checkSnapshotContent(worktree) {
   const status = parseStatus(git(worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all']));
   let bytes = 0;
   for (const { code, file } of status.changed) {
+    if (RETIRE_EXCLUDED_PATHS.test(file)) throw new Refusal(`${file} belongs to the business plan`);
     const stat = fs.lstatSync(path.join(worktree, file), { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) throw new Refusal(`${file} is a symbolic link`);
     // Files Git already tracks are in the repository; only new files can publish something new.
@@ -901,6 +902,9 @@ function checkSnapshotContent(worktree) {
   if (bytes > RETIRE_MAX_BYTES) throw new Refusal(`uncommitted files total ${Math.round(bytes / 1e6)} MB`);
 }
 
+// The default branch refs that exist: origin's HEAD, then main and master, local and remote.
+const defaultRefs = (main) => ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+  .filter((ref) => { try { git(main, ['rev-parse', '--verify', '-q', ref]); return true; } catch { return false; } });
 const remoteSha = (main, remote, ref) => gitNetwork(main, ['ls-remote', remote, `refs/heads/${ref}`]).split('\t')[0].trim() || null;
 const hasCommit = (main, sha) => { try { git(main, ['cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
 const contains = (main, ancestor, descendant) => { try { git(main, ['merge-base', '--is-ancestor', ancestor, descendant]); return true; } catch { return false; } };
@@ -949,8 +953,11 @@ function retireWorktree(options, repository, entry) {
       pushed.push({ ref: pushNewBranch(main, remote, snapshotName, snapshotSha), sha: snapshotSha, snapshot: true });
     }
     // The branch itself: pushed when origin holds none of its commits and the push is a fast-forward.
+    // A tip already in origin's default branch needs no branch of its own.
     const remoteBranch = remoteSha(main, remote, branch);
-    if (remoteBranch === tip || (remoteBranch && hasCommit(main, remoteBranch) && contains(main, tip, remoteBranch))) {
+    if (defaultRefs(main).some((ref) => ref.startsWith('refs/remotes/') && contains(main, tip, ref))) {
+      /* merged and on origin */
+    } else if (remoteBranch === tip || (remoteBranch && hasCommit(main, remoteBranch) && contains(main, tip, remoteBranch))) {
       pushed.push({ ref: branch, sha: remoteBranch, branch: true });
     } else if (!remoteBranch || (hasCommit(main, remoteBranch) && contains(main, remoteBranch, tip))) {
       gitNetwork(main, ['push', '--no-verify', remote, `${tip}:refs/heads/${branch}`]);
@@ -990,7 +997,8 @@ function retireWorktree(options, repository, entry) {
     outcome: 'retired',
     retired: {
       branch, sha: tip, remote, pushed: pushed.map(({ ref, sha }) => ({ ref, sha })),
-      merged: ['refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master'].some((ref) => { try { git(main, ['rev-parse', '--verify', '-q', ref]); return contains(main, tip, ref); } catch { return false; } }),
+      // A snapshot holds work no default branch has, so the branch counts as unmerged even when its tip landed.
+      merged: !pushed.some((item) => item.snapshot) && defaultRefs(main).some((ref) => contains(main, tip, ref)),
       localBranchDeleted: deleted.includes(branch),
     },
     recovery: `git -C ${shellQuote(main)} fetch ${remote} ${shellQuote(pushed.find((item) => item.snapshot)?.ref ?? branch)} && git -C ${shellQuote(main)} worktree add -b ${shellQuote(`${branch}-restored`)} -- ${shellQuote(entry.path)} FETCH_HEAD`,
@@ -1185,7 +1193,6 @@ function writeSummary(file, report, startedAt) {
       ...failed.map((item) => ({ path: item.path ?? item.name ?? `${item.main} ${item.branch ?? 'branches'}`, status: 'failed', plain_english_summary: item.outcome })),
       ...refused.map((item) => ({ path: item.path, status: 'refused', plain_english_summary: item.outcome })),
     ],
-    retired_unmerged: report.retiredUnmerged,
     issues: failed.map((item) => `${item.path ?? item.name ?? `${item.main} ${item.branch ?? 'branches'}`}: ${item.outcome}`), follow_up: [...refused.map((item) => `${item.path}: ${item.outcome}`), ...report.retiredUnmerged.map((item) => `Retired but unmerged: ${item.main} ${item.branch} is on ${item.remote} as ${item.pushed.map((ref) => ref.ref).join(', ')}; merge to main or drop it.`)],
     report_file: report.file,
   };

@@ -88,6 +88,19 @@ beforeAll(() => {
   lane('leaks', 'finished');
   write(path.join(wt('leaks'), 'api-token.txt'), 'abc');
   lane('business-plan-update', 'finished');
+  // A disconnected lane with no restorable session still counts as a claimant: its dirty worktree stays.
+  lane('disconnected-dirty', 'disconnected', { binding: false });
+  write(path.join(wt('disconnected-dirty'), 'wip.md'), 'wip');
+  // Its tip is merged and pushed, but the uncommitted draft still needs a snapshot and a decision.
+  lane('merged-dirty', 'finished', { commit: false });
+  write(path.join(wt('merged-dirty'), 'draft.md'), 'draft');
+  // Env files, and business-plan paths, are never published.
+  lane('leaks-env', 'finished');
+  write(path.join(wt('leaks-env'), '.env.local'), 'KEY=1');
+  lane('plan-file', 'finished', { commit: false });
+  write(path.join(wt('plan-file'), 'bizplan_research', 'notes.md'), 'v1');
+  git(wt('plan-file'), 'add', '.'); git(wt('plan-file'), 'commit', '-qm', 'plan notes');
+  write(path.join(wt('plan-file'), 'bizplan_research', 'notes.md'), 'v2');
   db.close();
 });
 
@@ -103,6 +116,7 @@ describe('retiring worktrees held only by finished assignments', () => {
       'finished-unmerged': 'retire/retire', 'finished-pending': 'retire/retire', 'finished-dirty': 'retire/retire', 'finished-merged': 'removable/remove',
       'active-lane': 'in-use/none', shared: 'resumable/none', 'fail-push': 'retire/retire', 'fail-dirty': 'retire/retire',
       leaks: 'retire/retire', 'business-plan-update': 'resumable/none',
+      'disconnected-dirty': 'dirty/none', 'merged-dirty': 'retire/retire', 'leaks-env': 'retire/retire', 'plan-file': 'retire/retire',
     });
     for (const name of Object.keys(states)) expect(fs.existsSync(wt(name)), name).toBe(true);
     expect(remoteRefs()).toEqual(['main']);
@@ -142,7 +156,14 @@ describe('retiring worktrees held only by finished assignments', () => {
     expect(fs.existsSync(wt('finished-merged'))).toBe(false);
 
     // Live, shared and hand-managed worktrees stay.
-    for (const name of ['active-lane', 'shared', 'business-plan-update']) {
+    // Merged branch plus uncommitted draft: the snapshot is pushed, the merged branch name is not.
+    const mergedDirty = items.get('merged-dirty')!;
+    expect(mergedDirty.outcome).toBe('retired');
+    expect(fs.existsSync(wt('merged-dirty'))).toBe(false);
+    expect(remoteRefs()).not.toContain('merged-dirty');
+    expect(git(origin, 'show', `${remoteRefs().find((ref) => ref.startsWith('snapshot/merged-dirty-'))}:draft.md`)).toBe('draft');
+
+    for (const name of ['active-lane', 'shared', 'business-plan-update', 'disconnected-dirty']) {
       expect(fs.existsSync(wt(name)), name).toBe(true);
       expect(items.get(name)?.outcome, name).toBeUndefined();
     }
@@ -150,7 +171,7 @@ describe('retiring worktrees held only by finished assignments', () => {
     expect(remoteRefs()).not.toContain('business-plan-update');
 
     // The report lists what still needs a merge-or-drop decision.
-    expect(report.retiredUnmerged.map((item) => item.branch).sort()).toEqual(['finished-dirty', 'finished-pending', 'finished-unmerged']);
+    expect(report.retiredUnmerged.map((item) => item.branch).sort()).toEqual(['finished-dirty', 'finished-pending', 'finished-unmerged', 'merged-dirty']);
     const text = summarize(report);
     expect(text).toContain('UNMERGED');
     expect(text).toContain('finished-unmerged');
@@ -178,5 +199,9 @@ describe('retiring worktrees held only by finished assignments', () => {
     expect(leak.outcome).toMatch(/^refused: .*api-token\.txt/);
     expect(fs.existsSync(path.join(wt('leaks'), 'api-token.txt'))).toBe(true);
     expect(remoteRefs()).not.toContain('leaks');
+    expect(applied.get('leaks-env')?.outcome).toMatch(/^refused: .*\.env\.local/);
+    expect(applied.get('plan-file')?.outcome).toMatch(/^refused: .*business plan/);
+    expect(fs.existsSync(wt('plan-file'))).toBe(true);
+    expect(remoteRefs().filter((ref) => ref.includes('plan-file') || ref.includes('leaks'))).toEqual([]);
   });
 });
