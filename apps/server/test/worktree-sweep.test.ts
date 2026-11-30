@@ -68,7 +68,10 @@ beforeAll(() => {
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'init');
 
+  // Fixture database: no per-insert fsync (dozens of inserts); on a busy disk each one made setup slower than the 10 s hook timeout.
   db = new Database(path.join(root, 'console.sqlite'));
+  db.pragma('synchronous = OFF');
+  db.pragma('journal_mode = MEMORY');
   migrateDatabase(db);
   write(path.join(root, 'config.json'), JSON.stringify({
     databasePath: path.join(root, 'console.sqlite'), projects: { repo: { path: repo } }, coordination: { pilotPaths: [] },

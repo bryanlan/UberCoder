@@ -57,7 +57,10 @@ beforeAll(() => {
   write(path.join(origin, 'hooks', 'pre-receive'), '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/heads/fail-*|refs/heads/snapshot/fail-*) echo refused >&2; exit 1;; esac; done\n');
   fs.chmodSync(path.join(origin, 'hooks', 'pre-receive'), 0o755);
 
+  // Fixture database: no per-insert fsync (dozens of inserts); on a busy disk each one made setup slower than the 10 s hook timeout.
   db = new Database(path.join(root, 'console.sqlite'));
+  db.pragma('synchronous = OFF');
+  db.pragma('journal_mode = MEMORY');
   migrateDatabase(db);
   write(path.join(root, 'config.json'), JSON.stringify({
     databasePath: path.join(root, 'console.sqlite'), projects: { repo: { path: repo } }, coordination: { pilotPaths: [] },
