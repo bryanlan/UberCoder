@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { appConfigSchema } from '../src/config/schema.js';
-import { engineeringSummary, readProcessIdentity } from '../src/engineering/summary.js';
+import { engineeringSummary, projectRoster, readProcessIdentity } from '../src/engineering/summary.js';
 import { redactText } from '../src/engineering/export-redaction.js';
 import redactionContract from '../src/engineering/export_redaction.v1.json' with { type: 'json' };
 
@@ -560,3 +560,55 @@ it('redacts CLI, environment and HTTP credentials through the complete source CL
     expect(result.stdout + result.stderr, `case ${i}`).not.toContain(vector.input);
   });
 });
+
+it('serves the configured roster, inactive projects included, without opening any database', () => {
+  const options = fixture();
+  fs.writeFileSync(options.config, JSON.stringify({ projectsRoot: '/repo', projects: { fallback: { active: false }, explicit: { path: '/elsewhere/checkout' } },
+    auth: { password: 'PRIVATE_CONFIG_AUTH' } }));
+  const roster = projectRoster({ config: options.config, now });
+  expect(roster).toMatchObject({ schema_version: 1, roster_only: true, status: 'ok', configured_projects: ['/elsewhere/checkout', '/repo/fallback'],
+    sources: { projects: { status: 'ok' } } });
+  expect(roster).not.toHaveProperty('agents');
+  expect(JSON.stringify(roster)).not.toContain('PRIVATE_');
+  const cli = fileURLToPath(new URL('../src/engineering/summary-cli.ts', import.meta.url));
+  // The databases do not exist: the roster must not need them.
+  const missing = path.join(path.dirname(options.config), 'absent.sqlite');
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', cli, ...args], { encoding: 'utf8' });
+  const ok = run('--roster', '--config', options.config, '--database', missing, '--wiki-database', missing);
+  expect(ok.status).toBe(0);
+  expect(JSON.parse(ok.stdout)).toMatchObject({ status: 'ok', configured_projects: ['/elsewhere/checkout', '/repo/fallback'] });
+  expect(fs.existsSync(missing)).toBe(false);
+  fs.writeFileSync(options.config, '{');
+  const bad = run('--roster', '--config', options.config);
+  expect(bad.status).toBe(2);
+  expect(JSON.parse(bad.stdout)).toMatchObject({ status: 'error', configured_projects: [], sources: { projects: { status: 'error' } } });
+});
+
+it('reads each scope\'s latest update from one pass over a busy checkout', () => {
+  const options = fixture();
+  const db = new Database(options.database);
+  db.exec('begin');
+  db.exec('create index coordination_events_checkout on coordination_events(checkout)');
+  const scope = db.prepare('insert into coordination_scopes values(?,?,?,?)'), event = db.prepare('insert into coordination_events(assignment_id,checkout,kind,text,timestamp) values(?,?,?,?,?)');
+  const latest = new Map<string, string>();
+  for (let i = 0; i < 1200; i++) {
+    db.prepare('insert into coordination_assignments values(?,?,?,?,?,?,?,?,?,?)').run(`busy-${i}`, 'codex', `native-busy-${i}`, 'Busy', 'finished', 105, 'busy-start', stamp, stamp, 'T');
+    scope.run(`busy-${i}`, '/repo/shared', '/repo/.git', 'Shared checkout');
+  }
+  for (let i = 0; i < 90_000; i++) {
+    const id = `busy-${i % 1200}`, kind = Math.floor(i / 1200) % 3 ? 'update' : 'note', at = `2026-10-15T04:${String(Math.floor(i / 1200) % 60).padStart(2, '0')}:00.000Z`;
+    event.run(id, '/repo/shared', kind, 'text', at);
+    if (kind === 'update' && at > (latest.get(id) ?? '')) latest.set(id, at);
+  }
+  event.run('busy-7', '/repo/shared', 'update', 'latest', '2026-10-15T05:59:00.000Z');
+  latest.set('busy-7', '2026-10-15T05:59:00.000Z');
+  db.exec('commit'); db.close();
+  const started = Date.now();
+  const result = engineeringSummary(options);
+  // The per-scope subquery took seconds here (about 40 s on the live database); one grouped pass takes milliseconds.
+  expect(Date.now() - started).toBeLessThan(3000);
+  const updated = (id: string) => result.agents.assignments!.find(a => a.id === id)!.scopes[0]!.updated_at;
+  expect(updated('busy-7')).toBe('2026-10-15T05:59:00.000Z');
+  for (const id of ['busy-9', 'busy-123', 'busy-399']) expect(updated(id)).toBe(latest.get(id));
+  expect(updated('live')).toBe(stamp);
+}, 30_000);

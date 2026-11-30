@@ -34,6 +34,21 @@ prints on stdout on failure. Error messages are fixed text to prevent private
 driver/configuration values appearing in output. Consumers must inspect `status`
 and `sources`, even when useful sections are present.
 
+## Project roster alone
+
+`--roster` prints only the configured project roster: `schema_version`, `generated_at`, `roster_only: true`,
+`status`, `sources.projects`, `issues` and `configured_projects` (every configured project, inactive ones
+included). It reads the configuration file and nothing else: no database is opened and no process or Git
+command runs, so it takes a fraction of a second and works while the full summary is slow or unavailable.
+Exit status is 0, or 2 when the configuration cannot be read (the roster is then empty). A consumer that has
+only the roster keeps ownership unknown, the inventory partial and retirement blocked.
+
+The full summary took 26 s on the live database (420 MB, 3,753 assignments, 85,000 coordination events) on
+2026-11-29 and 10 s after the fix below. The slow stage was the per-scope lookup of the latest update event, which
+searched the checkout index once per scope and re-read every event of a busy checkout (about 40 s on its own in
+SQLite). It is now one grouped pass. Of the remaining time, about 2 s is the Console database and about 8 s is the
+wiki's one `git rev-list` per distinct page source commit (749 on that day).
+
 ## Version 1 contract
 
 The root contains `schema_version`, `generated_at`, `status`, `sources`, `issues`,

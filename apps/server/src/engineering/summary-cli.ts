@@ -7,20 +7,27 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { normalizeFsPath } from '../lib/path-utils.js';
 import { readSummaryConfig } from './config.js';
-import { engineeringSummary } from './summary.js';
+import { engineeringSummary, projectRoster } from './summary.js';
 
 
 function main() {
   const { values } = parseArgs({ options: {
     config: { type: 'string', default: process.env.AGENT_CONSOLE_CONFIG ?? '~/.config/agent-console/config.json' },
-    database: { type: 'string' }, 'wiki-database': { type: 'string' }, help: { type: 'boolean', default: false },
+    database: { type: 'string' }, 'wiki-database': { type: 'string' }, help: { type: 'boolean', default: false }, roster: { type: 'boolean', default: false },
   } });
   if (values.help) {
     console.log('Read-only Agent Console engineering summary (schema_version 1).\n'
-      + 'node apps/server/dist/engineering/summary-cli.js [--config PATH] [--database PATH] [--wiki-database PATH]\n'
+      + 'node apps/server/dist/engineering/summary-cli.js [--config PATH] [--database PATH] [--wiki-database PATH] [--roster]\n'
       + 'Source mode: node_modules/.bin/tsx apps/server/src/engineering/summary-cli.ts [same options]\n'
       + 'Reads explicit metadata columns from existing SQLite databases; never starts the backend or migrates a database.\n'
+      + '--roster prints only the configured project roster from the config file, opening no database; use it when the full summary is slow or unavailable.\n'
       + 'Reads configured project paths; no profiles or auth state are exported.\nExit 0: complete; exit 2: partial/unavailable sources; exit 1: invalid invocation/config.');
+    return;
+  }
+  if (values.roster) {
+    const roster = projectRoster({ config: normalizeFsPath(values.config!) });
+    console.log(JSON.stringify(roster));
+    if (roster.status !== 'ok') process.exitCode = 2;
     return;
   }
   let database = values.database;

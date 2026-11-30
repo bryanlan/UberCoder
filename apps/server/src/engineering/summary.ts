@@ -98,9 +98,12 @@ function readAssignments(db: Database.Database, options: SummaryOptions, now: nu
       && nonempty(row.provider) && text(row.description) && ['active', 'waiting', 'finished', 'disconnected'].includes(row.status)
       && nonempty(row.native_session_id) && integer(row.pid, 1) && nonempty(row.process_start)
       && timestamp(row.started_at) && timestamp(row.last_seen_at), report, 'assignments');
-  const scopeRows = validRows(db.prepare(`select s.assignment_id,s.checkout,s.repository,s.summary,
-      (select max(e.timestamp) from coordination_events e where e.assignment_id=s.assignment_id and e.checkout=s.checkout
-        and e.kind='update') as updated_at from coordination_scopes s order by s.checkout`).all() as Array<Scope & { assignment_id: string }>, row => nonempty(row.assignment_id) && nonempty(row.checkout)
+  // One grouped pass over the update events. A per-scope subquery searched the checkout index once per scope and
+  // re-read every event for a busy checkout: about 40 s on the live database (backlog #140).
+  const scopeRows = validRows(db.prepare(`select s.assignment_id,s.checkout,s.repository,s.summary,u.updated_at
+      from coordination_scopes s left join (select assignment_id,checkout,max(timestamp) as updated_at
+        from coordination_events where kind='update' group by assignment_id,checkout) u
+        on u.assignment_id=s.assignment_id and u.checkout=s.checkout order by s.checkout`).all() as Array<Scope & { assignment_id: string }>, row => nonempty(row.assignment_id) && nonempty(row.checkout)
       && nonempty(row.repository) && text(row.summary) && (row.updated_at === null || timestamp(row.updated_at)), report, 'scopes');
   const sessionRows = validRows(db.prepare(`select id,provider,project_slug,status,pid,conversation_ref,resume_conversation_ref
     from bound_sessions where status='bound' order by id`).all() as SessionRow[], row => nonempty(row.id)
@@ -308,6 +311,25 @@ function readWiki(db: Database.Database, options: SummaryOptions, report: Report
       observed: { other_author_reads: totals.other_author_reads, other_reader_assignments: totals.other_reader_assignments,
         external_contributions: totals.external_contributions },
       usefulness: 'requires_manual_review', corrections: 'requires_manual_review', accuracy: 'requires_manual_sample' } };
+}
+
+/**
+ * The configured project roster alone: no database is opened and no process or Git is run, so it stays available when the
+ * full summary is slow or unavailable. A consumer that gets this without a full summary keeps ownership unknown.
+ */
+export function projectRoster(options: { config?: string; now?: number } = {}) {
+  const now = options.now ?? Date.now();
+  if (!Number.isFinite(now)) throw new Error('Invalid summary time.');
+  const source: Source = { path: '[config path omitted]', status: 'ok', observed_at: iso(now), issues: [] };
+  let configuredProjects: string[] = [];
+  try { configuredProjects = readConfiguredProjects(options.config ?? process.env.AGENT_CONSOLE_CONFIG ?? '~/.config/agent-console/config.json'); }
+  catch {
+    source.status = 'error';
+    source.issues.push({ source: 'projects', code: 'projects:READ_FAILED',
+      message: 'projects could not be read. Check the source path, permissions and schema; this section is unavailable.' });
+  }
+  return { schema_version: 1, generated_at: iso(now), roster_only: true, status: source.status, sources: { projects: source },
+    issues: source.issues, configured_projects: configuredProjects };
 }
 
 /** No application services are instantiated: constructors migrate or write live state. */
