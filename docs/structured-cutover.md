@@ -899,7 +899,7 @@ bodies, tokens or addresses):
 
 Each run also writes an untracked copy under `test-results/`. All three ended with no cleanup problems: no `claude`, `codex
 app-server`, session host or `agent-coord.mjs mcp` of the proof was left, and the temp roots were removed. The earlier runs of
-the same day, on `daa80d7` (12 of 12, 14 of 14 and 8 of 8, before the round 1 fixes), stay beside them.
+the same day, on `daa80d7` (12 of 12, 14 of 14 and 8 of 8, before the round 1 fixes), are no longer tracked; Git history has them.
 
 **Claude proof** (14 steps)
 
