@@ -1,6 +1,7 @@
 import type {
   AgentGrant, AgentGrantDefinition, AgentGrantsSnapshot, AgentReference,
   AuthState,
+  HeartbeatEventPage, OperatorHeartbeat, OperatorHeartbeatPage,
   ImageAttachment,
   BoundSession,
   ModelProfileKey,
@@ -117,6 +118,14 @@ export const api = {
   decideGrant: (id: string, decision: 'approve' | 'deny', definition?: AgentGrantDefinition, csrfToken?: string) =>
     request<{ grant: AgentGrant }>(`/api/grants/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ decision, definition }) }, csrfToken),
   revokeGrant: (id: string, csrfToken?: string) => request<{ grant: AgentGrant }>(`/api/grants/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: '{}' }, csrfToken),
+  heartbeats: (offset = 0, status: 'live' | 'all' = 'live') =>
+    request<OperatorHeartbeatPage>(`/api/heartbeats?status=${status}&offset=${offset}`),
+  heartbeat: (id: string) => request<{ heartbeat: OperatorHeartbeat }>(`/api/heartbeats/${encodeURIComponent(id)}`),
+  /** The newest events before `before`, oldest first. */
+  heartbeatEvents: (id: string, before = Number.MAX_SAFE_INTEGER) =>
+    request<HeartbeatEventPage>(`/api/heartbeats/${encodeURIComponent(id)}/events?before=${before}`),
+  stopHeartbeat: (id: string, csrfToken?: string) =>
+    request<{ stopped: boolean }>(`/api/heartbeats/${encodeURIComponent(id)}`, { method: 'DELETE' }, csrfToken),
   grantPushKey: () => request<{ publicKey: string }>('/api/grants/push-key'),
   subscribeGrantPush: (subscription: PushSubscriptionJSON, csrfToken?: string) => request<{ subscribed: boolean }>('/api/grants/push-subscriptions', { method: 'POST', body: JSON.stringify(subscription) }, csrfToken),
   workers: () => request<WorkerPanelSnapshot>('/api/workers'),

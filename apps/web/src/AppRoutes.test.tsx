@@ -50,6 +50,12 @@ describe('ConsoleRoutes', () => {
     expect(screen.getByTestId('provider')).toBeEmptyDOMElement();
   });
 
+  it('opens the operator heartbeats page with its selected schedule in the query', () => {
+    renderRoute('/heartbeats?id=one');
+    expect(screen.getByTestId('kind')).toHaveTextContent('heartbeats');
+    expect(screen.getByTestId('project')).toBeEmptyDOMElement();
+  });
+
   it('routes unmatched paths to the not-found pane state', () => {
     renderRoute('/missing/page');
 

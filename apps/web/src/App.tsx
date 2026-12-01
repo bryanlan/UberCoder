@@ -48,6 +48,7 @@ import { LoginPage } from './pages/LoginPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WikiPage } from './pages/WikiPage';
 import { GrantsPage } from './pages/GrantsPage';
+import { HeartbeatsPage } from './pages/HeartbeatsPage';
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from './lib/useMediaQuery';
 import { useChatFilters } from './features/navigation/useChatFilters';
 import { useMobileViewport } from './features/navigation/useMobileViewport';
@@ -194,7 +195,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
   }, [navigate, selectedConversationRef, selectedProjectSlug, selectedProvider, timeline?.conversation.ref]);
 
   useEffect(() => {
-    if (routeSelection.isConsoleRoute && routeSelection.kind !== 'wiki' && routeSelection.kind !== 'grants') {
+    if (routeSelection.isConsoleRoute && routeSelection.kind !== 'wiki' && routeSelection.kind !== 'grants' && routeSelection.kind !== 'heartbeats') {
       setLastConsolePath(location.pathname);
     }
   }, [location.pathname, routeSelection.isConsoleRoute, setLastConsolePath]);
@@ -981,6 +982,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
               <button type="button" onClick={() => { setWorkersOpen(true); setMobileMoreOpen(false); }} className="mobile-menu-item">Workers</button>
               {project && <Link to={`/projects/${encodeURIComponent(project.slug)}/wiki`} className="mobile-menu-item">Project wiki</Link>}
               <Link to="/grants" className="mobile-menu-item">Grants</Link>
+              <Link to="/heartbeats" className="mobile-menu-item">Heartbeats</Link>
               <Link to={routeSelection.inSettings ? lastConsolePath : '/settings'} className="mobile-menu-item">{routeSelection.inSettings ? 'Back to console' : 'Settings'}</Link>
               <button type="button" onClick={() => logoutMutation.mutate()} className="mobile-menu-item">Sign out</button>
             </div>
@@ -1024,6 +1026,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
             </div>
             <div className="flex items-center gap-2">
               <Link to="/grants" className="rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800">Grants</Link>
+              <Link to="/heartbeats" className="rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800">Heartbeats</Link>
               {project && !routeSelection.inSettings && <Link
                 to={routeSelection.kind === 'wiki' ? lastConsolePath : `/projects/${encodeURIComponent(project.slug)}/wiki`}
                 className="inline-flex items-center rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800"
@@ -1063,6 +1066,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
             </div>
             <div className="flex items-center gap-2">
               <Link to="/grants" className="rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800">Grants</Link>
+              <Link to="/heartbeats" className="rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800">Heartbeats</Link>
               <Link
                 to={routeSelection.inSettings ? lastConsolePath : '/settings'}
                 className="inline-flex items-center gap-2 rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
@@ -1111,6 +1115,8 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
             />
           ) : routeSelection.kind === 'grants' ? (
             <GrantsPage csrfToken={authQuery.data?.csrfToken} backHref={lastConsolePath} />
+          ) : routeSelection.kind === 'heartbeats' ? (
+            <HeartbeatsPage csrfToken={authQuery.data?.csrfToken} backHref={lastConsolePath} />
           ) : routeSelection.kind === 'not-found' || (routeSelection.kind === 'wiki' && !project) ? (
             <NotFoundPane />
           ) : routeSelection.kind === 'wiki' && project ? (
@@ -1182,6 +1188,7 @@ export function ConsoleRoutes({ Shell = RoutedAppShell }: { Shell?: ComponentTyp
       <Route path="/login" element={<Shell kind="login" />} />
       <Route path="/settings" element={<Shell kind="settings" />} />
       <Route path="/grants" element={<Shell kind="grants" />} />
+      <Route path="/heartbeats" element={<Shell kind="heartbeats" />} />
       <Route path="/projects/:projectSlug" element={<Shell kind="project" />} />
       <Route path="/projects/:projectSlug/wiki" element={<Shell kind="wiki" />} />
       <Route path="/projects/:projectSlug/:provider" element={<Shell kind="provider" />} />
