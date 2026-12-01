@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ChevronDown, LogOut, Menu, MessageSquare, MoreHorizontal, PanelLeftClose, PanelRightOpen, Settings, SlidersHorizontal, X } from 'lucide-react';
+import { Activity, AlertTriangle, ChevronDown, LogOut, Menu, MessageSquare, MoreHorizontal, PanelLeftClose, PanelRightOpen, Settings, SlidersHorizontal, X } from 'lucide-react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type {
   BoundSession,
@@ -990,6 +990,10 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
         </header>}
         {!isMobile && mobileChromeHidden && (
           <div className="pointer-events-none absolute right-4 top-4 z-30 flex gap-2">
+            {routeSelection.kind !== 'heartbeats' && <Link to="/heartbeats"
+              className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/90 px-3 py-2 text-sm text-slate-200 shadow-panel backdrop-blur transition hover:border-slate-500 hover:bg-slate-900">
+              <Activity size={16} /> Heartbeats
+            </Link>}
             {!workersOpen && <button type="button" aria-label="Open worker panel" onClick={() => setWorkersOpen(true)}
               className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/90 px-3 py-2 text-sm text-slate-200 shadow-panel">
               <PanelRightOpen size={16} /> Workers

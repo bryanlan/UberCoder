@@ -17,6 +17,8 @@ const stateStyles: Record<OperatorHeartbeat['state'], string> = {
   ended: 'bg-slate-700/60 text-slate-400', failed: 'bg-rose-500/15 text-rose-300',
 };
 const stateLabels: Record<OperatorHeartbeat['state'], string> = { scheduled: 'Scheduled', running: 'Running', ended: 'Ended', failed: 'Failed' };
+const modelLabels: Record<string, string> = { 'claude-opus-5-5': 'Opus 5.5', 'gemini-4-neon': 'Gemini 4 Neon' };
+const creatorLabel = (creator: string) => creator === 'operator' ? 'You' : creator.length > 12 ? `Agent ${creator.slice(0, 8)}` : creator;
 const reasonLabels: Record<string, string> = {
   delivered: 'Delivered', verdict: 'Checker verdict', checker_verdict: 'Checker verdict, then ended', stopped: 'Stopped by you',
   ends_at: 'Reached its end time', assignment_finished: 'Work finished', task_done: 'Task done', restart: 'Interrupted by a Console restart',
@@ -123,15 +125,14 @@ export function HeartbeatsPage({ csrfToken, backHref }: { csrfToken?: string; ba
   const liveCount = rows.filter(row => row.state !== 'ended').length;
 
   return <div className="h-full overflow-y-auto p-4 lg:p-6">
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-100">Heartbeats</h1>
-        <p className="mt-1 text-sm text-slate-400">Every scheduled wake, checker and fixed question across the Console. Open one to read its history, or stop it.</p>
-      </div>
-      <div className="flex items-center gap-3">
+    {/* Controls sit under the title: the desktop's floating Workers bar covers the top-right corner. */}
+    <div className="mb-5 max-w-2xl">
+      <h1 className="text-xl font-semibold text-slate-100">Heartbeats</h1>
+      <p className="mt-1 text-sm text-slate-400">Every scheduled wake, checker and fixed question across the Console. Open one to read its history, or stop it.</p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Link className={button} to={backHref}>Back to Console</Link>
         <label className="flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={showEnded}
           onChange={event => setParam('ended', event.target.checked ? '1' : undefined)} />Show ended</label>
-        <Link className={button} to={backHref}>Back to Console</Link>
       </div>
     </div>
     {(list.error || stop.error) && <p role="alert" className="mb-4 text-rose-300">{(stop.error ?? list.error)?.message}</p>}
@@ -206,7 +207,7 @@ function eventSummary(event: HeartbeatEvent): { label: string; body?: string } {
     case 'skipped': return { label: `Skipped — ${humanReason(text(d.reason))}` };
     case 'delivered': return { label: `Delivered${round}`, body: text(d.text) || undefined };
     case 'reply': return { label: `Reply${round}`, body: text(d.text) || undefined };
-    case 'model': return { label: `Checker model: ${text(d.model)}${d.reason ? ` · ${humanReason(text(d.reason))}` : ''}` };
+    case 'model': return { label: `Checker model: ${modelLabels[text(d.model)] ?? text(d.model)}${d.reason ? ` · ${humanReason(text(d.reason))}` : ''}` };
     case 'verdict': return { label: `Verdict: ${text(d.line)}${d.endHeartbeat ? ' · ended the heartbeat' : ''}` };
     case 'failed': return { label: `Failed — ${humanReason(text(d.reason))}` };
     case 'ended': return { label: `Ended by ${d.by === 'operator' ? 'you' : text(d.by)} — ${humanReason(text(d.reason))}` };
@@ -281,7 +282,7 @@ function HeartbeatDetail({ id, fallback, onClose, onStop, stopping }: { id: stri
         {([
           ['Kind', kindLabels[row.kind]], ['Voice', voiceLabels[row.voice]], ['Cadence', `${cadence(row.intervalSeconds)} ±15%`],
           ['Next', row.state === 'ended' ? '—' : `${nextLabel(row, now)} · ${stamp(row.nextFireAt)}`], ['End', endLabel(row)],
-          ['Last fired', row.lastFireAt ? stamp(row.lastFireAt) : 'Never'], ['Created by', row.creator],
+          ['Last fired', row.lastFireAt ? stamp(row.lastFireAt) : 'Never'], ['Created by', creatorLabel(row.creator)],
           ...(row.kind === 'checker' ? [['Role', row.role ?? '—'], ['Rounds', String(row.maxRounds ?? '—')]] : []),
           ...(row.skipNoActivity ? [['Idle sessions', 'Skipped']] : []),
         ] as Array<[string, string]>).map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-xs text-slate-500">{label}</dt><dd className="break-words text-slate-200">{value}</dd></div>)}

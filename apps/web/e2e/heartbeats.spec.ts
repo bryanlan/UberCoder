@@ -44,7 +44,8 @@ test('Bryan opens Heartbeats from the header, reads a history and stops a schedu
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL(/\/$/);
   await page.setViewportSize({ width: 1280, height: 860 });
-  await page.getByRole('link', { name: 'Heartbeats' }).first().click();
+  // The desktop header starts hidden; the floating bar's link is always there.
+  await page.getByRole('link', { name: 'Heartbeats' }).click();
   await expect(page).toHaveURL(/\/heartbeats$/);
   await expect(page.getByTestId('heartbeat-row')).toHaveCount(3);
   await expect(page.getByRole('link', { name: 'Planner lead' })).toHaveAttribute('href', '/projects/planner/claude/conv-1');

@@ -60,8 +60,9 @@ it('opens a history with the prompt, a grouped run with its model and verdict, a
   const detail = await screen.findByRole('region', { name: 'Heartbeat history' });
   expect(within(detail).getByText('Check the planner lead is on track.')).toBeInTheDocument();
   expect(await within(detail).findByText('Verdict: on track: phase two done')).toBeInTheDocument();
-  expect(within(detail).getByText('Checker model: claude-opus-5-5 · Claude quota healthy')).toBeInTheDocument();
+  expect(within(detail).getByText('Checker model: Opus 5.5 · Claude quota healthy')).toBeInTheDocument();
   expect(within(detail).getByText('Reply (round 1)')).toBeInTheDocument();
+  expect(within(detail).getByText('You')).toBeInTheDocument();
   expect(within(detail).getByText('Skipped ×2 — No new activity since the last check')).toBeInTheDocument();
 });
 
