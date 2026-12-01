@@ -9,7 +9,7 @@ import { CONTINUATION_POLICY, continuationControl, setAwaiting, saveContinuation
 import type { GrantService } from '../grants/service.js';
 import { assignmentTask, dispatchEligible, updateTask, type TaskInput } from './tasks.js';
 import { selfWakeView, type SelfWakeInput } from './self-wake.js';
-import { HeartbeatStore, heartbeatView, type HeartbeatRun } from '../heartbeats/store.js';
+import { HeartbeatStore, agentHeartbeatView, type HeartbeatRun } from '../heartbeats/store.js';
 import type { AgentHeartbeatAction } from '../heartbeats/validation.js';
 import { BroadcastBoard } from './broadcasts.js';
 import { GRANT_POLICY } from '../grants/schema.js';
@@ -291,7 +291,7 @@ export class CoordinationService {
     if (input.operation === 'list') {
       const offset = input.offset ?? 0;
       const list = this.heartbeats.listAgent(id, offset);
-      return { heartbeats: list.slice(0, 20).map(heartbeatView), nextOffset: list.length > 20 ? offset + 20 : null };
+      return { heartbeats: list.slice(0, 20).map(agentHeartbeatView), nextOffset: list.length > 20 ? offset + 20 : null };
     }
     if (input.operation === 'stop') {
       const row = this.heartbeats.get(input.id);
@@ -309,7 +309,7 @@ export class CoordinationService {
     if (!binding) throw new Error('A unique, restorable Console conversation is required.');
     const row = this.heartbeats.create({ ...input, kind: 'checker', voice: 'agent', creator: id, assignmentId: target.id,
       sessionId: binding.id, endsAt: input.endsAt ? Date.parse(input.endsAt) : null });
-    return { heartbeat: heartbeatView(row) };
+    return { heartbeat: agentHeartbeatView(row) };
   }
 
   /** The wake is submitted in the same session lock as insertion. The normal peer tick never retries it. */

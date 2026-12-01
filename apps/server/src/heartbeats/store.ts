@@ -227,3 +227,8 @@ export function heartbeatView(row: Heartbeat) {
     lastFireAt: row.lastFireAt && new Date(row.lastFireAt).toISOString(),
     endOnFinish: Boolean(row.endOnFinish), skipNoActivity: Boolean(row.skipNoActivity) };
 }
+
+export function agentHeartbeatView(row: Heartbeat) {
+  const { voice: _voice, ...view } = heartbeatView(row);
+  return view;
+}

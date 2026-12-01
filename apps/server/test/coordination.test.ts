@@ -1026,7 +1026,8 @@ describe('assignment coordination', () => {
     } });
     expect(checker.code, checker.stderr).toBe(0);
     const { heartbeat } = JSON.parse(checker.stdout);
-    expect(heartbeat).toMatchObject({ sessionId, assignmentId, kind: 'checker', voice: 'agent', state: 'scheduled' });
+    expect(heartbeat).toMatchObject({ sessionId, assignmentId, kind: 'checker', state: 'scheduled' });
+    expect(heartbeat).not.toHaveProperty('voice');
     expect(await mcp({ action: 'heartbeat', heartbeat: { operation: 'list' } })).toMatchObject({
       heartbeats: expect.arrayContaining([heartbeat]),
     });
