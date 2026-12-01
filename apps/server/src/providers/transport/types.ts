@@ -46,7 +46,7 @@ export type TransportEvent =
    * session host). It is not new activity: the host marks the conversation working but does not move recency.
    */
   | { type: 'turn.started'; turnId: string; origin: 'user' | 'provider'; replay: boolean; adopted?: boolean }
-  | { type: 'item.completed'; turnId: string; itemId: string; kind: 'assistant' | 'reasoning' | 'command' | 'file_change' | 'mcp' | 'search' | 'other'; replay: boolean; title?: string }
+  | { type: 'item.completed'; turnId: string; itemId: string; kind: 'assistant' | 'reasoning' | 'command' | 'file_change' | 'mcp' | 'search' | 'other'; replay: boolean; title?: string; assistantText?: string }
   /**
    * `replay`: the request was already open before this session attached (adopted after a reattach or reconnect, or read back
    * from the host's replay). The host does not move recency for it and does not announce it again when it announced the id before.
@@ -57,7 +57,7 @@ export type TransportEvent =
   | { type: 'request.closed'; requestId: string; outcome: 'resolved' | 'declined' | 'cancelled' }
   | { type: 'usage.updated'; contextUsedTokens?: number; contextMaxTokens?: number; windows?: Array<{ id: string; usedPercent: number; resetsAt?: string }> }
   | { type: 'notice'; level: 'info' | 'warn'; text: string }
-  | { type: 'turn.terminal'; turnId: string; status: 'completed' | 'interrupted' | 'failed'; failure?: ProviderFailure; sessionUsable: boolean; replay: boolean };
+  | { type: 'turn.terminal'; turnId: string; status: 'completed' | 'interrupted' | 'failed'; failure?: ProviderFailure; sessionUsable: boolean; replay: boolean; assistantText?: string };
 
 export interface TurnInput {
   text: string;

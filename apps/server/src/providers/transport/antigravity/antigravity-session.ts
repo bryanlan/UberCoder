@@ -94,6 +94,7 @@ interface TurnState {
   adopted: boolean;
   terminal: boolean;
   openBlock?: 'assistant' | 'reasoning';
+  assistantBlock?: string;
   blockCount: number;
   hasAssistantText: boolean;
   sawAssistantChunk: boolean;
@@ -470,7 +471,13 @@ export class AntigravitySession implements TransportSession {
             if (content.text.trim()) turn.hasAssistantText = true;
           }
         }
-        if (turn) this.openBlock(turn, classified.action === 'message' ? 'assistant' : 'reasoning');
+        if (turn) {
+          this.openBlock(turn, classified.action === 'message' ? 'assistant' : 'reasoning');
+          const content = isRecord(update.content) ? update.content : {};
+          if (classified.action === 'message' && content.type === 'text' && typeof content.text === 'string') {
+            turn.assistantBlock = ((turn.assistantBlock ?? '') + content.text).slice(0, 16000);
+          }
+        }
         return;
       }
       case 'tool':
@@ -508,7 +515,10 @@ export class AntigravitySession implements TransportSession {
     if (!kind) return;
     turn.openBlock = undefined;
     turn.blockCount += 1;
-    this.channel.push({ type: 'item.completed', turnId: turn.id, itemId: `${turn.id}:${kind}:${turn.blockCount}`, kind, replay: false });
+    const assistantText = kind === 'assistant' && turn.assistantBlock?.trim() ? redactFreeText(turn.assistantBlock, 16000) : undefined;
+    turn.assistantBlock = undefined;
+    this.channel.push({ type: 'item.completed', turnId: turn.id, itemId: `${turn.id}:${kind}:${turn.blockCount}`, kind, replay: false,
+      ...(assistantText ? { assistantText } : {}) });
   }
 
   private onToolCall(turn: TurnState, update: Record<string, unknown>, isUpdate: boolean): void {

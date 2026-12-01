@@ -346,13 +346,14 @@ describe('turns', () => {
             { toolResult: { id: 'tool-mcp' } },
             { assistant: { blocks: [{ type: 'thinking', thinking: 'hmm' }] } },
             assistantText('Done.'),
+            { result: { result: 'Done.' } },
           ],
         },
       ],
     });
     const { turnId } = await session.sendTurn({ text: 'SECRET-PROMPT-TEXT please' });
     const terminal = await events.waitForTerminal(turnId);
-    expect(terminal).toEqual({ type: 'turn.terminal', turnId, status: 'completed', sessionUsable: true, replay: false });
+    expect(terminal).toEqual({ type: 'turn.terminal', turnId, status: 'completed', sessionUsable: true, replay: false, assistantText: 'Done.' });
     const items = events.of('item.completed');
     expect(items.map((item) => [item.kind, item.title])).toEqual([
       ['assistant', undefined],
@@ -1266,7 +1267,7 @@ describe('process lifetime', () => {
     await events.waitForType('turn.started');
     await session.close('release');
     await events.done;
-    expect(events.terminalsOf(turnId)).toEqual([{ type: 'turn.terminal', turnId, status: 'completed', sessionUsable: true, replay: false }]);
+    expect(events.terminalsOf(turnId)).toEqual([{ type: 'turn.terminal', turnId, status: 'completed', sessionUsable: true, replay: false, assistantText: 'ok' }]);
     expect(events.of('session.state').some((event) => event.state === 'error')).toBe(false);
   });
 

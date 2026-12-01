@@ -117,6 +117,7 @@ interface TurnState {
   terminal: boolean;
   /** The kind of message block that is still being streamed (closed into one `item.completed` when it changes). */
   openBlock?: 'assistant' | 'reasoning';
+  assistantBlock?: string;
   blockCount: number;
   tools: Set<string>;
   interruptTimer?: NodeJS.Timeout;
@@ -507,7 +508,13 @@ export class GrokSession implements TransportSession {
       case 'thought': {
         const turn = noteTurn();
         if (!turn) return;
-        this.openBlock(turn, classified.action === 'message' ? 'assistant' : 'reasoning');
+        if (turn) {
+          this.openBlock(turn, classified.action === 'message' ? 'assistant' : 'reasoning');
+          const content = isRecord(update.content) ? update.content : {};
+          if (classified.action === 'message' && content.type === 'text' && typeof content.text === 'string') {
+            turn.assistantBlock = ((turn.assistantBlock ?? '') + content.text).slice(0, 16000);
+          }
+        }
         return;
       }
       case 'tool':
@@ -536,7 +543,10 @@ export class GrokSession implements TransportSession {
     if (!kind) return;
     turn.openBlock = undefined;
     turn.blockCount += 1;
-    this.channel.push({ type: 'item.completed', turnId: turn.id, itemId: `${turn.id}:${kind}:${turn.blockCount}`, kind, replay: false });
+    const assistantText = kind === 'assistant' && turn.assistantBlock?.trim() ? redactFreeText(turn.assistantBlock, 16000) : undefined;
+    turn.assistantBlock = undefined;
+    this.channel.push({ type: 'item.completed', turnId: turn.id, itemId: `${turn.id}:${kind}:${turn.blockCount}`, kind, replay: false,
+      ...(assistantText ? { assistantText } : {}) });
   }
 
   private onToolCall(turn: TurnState, update: Record<string, unknown>, isUpdate: boolean): void {

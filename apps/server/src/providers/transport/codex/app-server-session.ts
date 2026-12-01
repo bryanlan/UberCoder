@@ -1472,6 +1472,8 @@ export class CodexAppServerSession implements TransportSession {
       kind: itemKind(item as CodexThreadItem),
       replay: false,
       ...(title ? { title } : {}),
+      ...(item.type === 'agentMessage' && item.phase !== 'commentary' && item.phase !== 'partial_answer'
+        && typeof item.text === 'string' ? { assistantText: redactFreeText(item.text, 16000) } : {}),
     });
     if (item.type === 'agentMessage' && item.delivery === 'async' && item.questions !== null && item.questions !== undefined) this.openMessageQuestion(turnId, item.id, item.questions);
   }

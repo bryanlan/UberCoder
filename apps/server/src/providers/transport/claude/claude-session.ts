@@ -1081,7 +1081,7 @@ export class ClaudeSession implements TransportSession {
       const itemId = blocks.length > 1 ? `${baseId}:${index}` : baseId;
       switch (block.type) {
         case 'text':
-          if (typeof block.text === 'string' && block.text.trim().length > 0) this.emitItem(record, itemId, 'assistant');
+          if (typeof block.text === 'string' && block.text.trim().length > 0) this.emitItem(record, itemId, 'assistant', undefined, redactFreeText(block.text, 16000));
           return;
         case 'thinking':
           this.emitItem(record, itemId, 'reasoning');
@@ -1127,8 +1127,9 @@ export class ClaudeSession implements TransportSession {
     }
   }
 
-  private emitItem(record: TurnRecord, itemId: string, kind: ItemKind, title?: string): void {
-    this.channel.push({ type: 'item.completed', turnId: record.id, itemId, kind, replay: false, ...(title ? { title } : {}) });
+  private emitItem(record: TurnRecord, itemId: string, kind: ItemKind, title?: string, assistantText?: string): void {
+    this.channel.push({ type: 'item.completed', turnId: record.id, itemId, kind, replay: false,
+      ...(title ? { title } : {}), ...(assistantText ? { assistantText } : {}) });
   }
 
   // ---- results ----
@@ -1163,7 +1164,8 @@ export class ClaudeSession implements TransportSession {
     });
     this.afterResult(frame);
     // One result can end several sends (a message folded into a turn that a person did not start): each gets its terminal.
-    for (const record of targets) this.finalize(record, classified.status, classified.failure);
+    const text = classified.status === 'completed' && frame.result?.trim() ? redactFreeText(frame.result, 16000) : undefined;
+    for (const record of targets) this.finalize(record, classified.status, classified.failure, text);
   }
 
   private afterResult(frame: ClaudeResultFrame): void {
@@ -1241,7 +1243,7 @@ export class ClaudeSession implements TransportSession {
   }
 
   /** The only place that emits `turn.terminal`. */
-  private finalize(record: TurnRecord, status: 'completed' | 'interrupted' | 'failed', failure?: ProviderFailure): void {
+  private finalize(record: TurnRecord, status: 'completed' | 'interrupted' | 'failed', failure?: ProviderFailure, assistantText?: string): void {
     if (record.terminal) return;
     this.markStarted(record); // a terminal is always preceded by the turn's start
     record.terminal = true;
@@ -1268,6 +1270,7 @@ export class ClaudeSession implements TransportSession {
       turnId: record.id,
       status,
       ...(failure ? { failure } : {}),
+      ...(assistantText ? { assistantText } : {}),
       sessionUsable: !this.ended && !this.refused && !this.client.exited,
       replay: false,
     });
