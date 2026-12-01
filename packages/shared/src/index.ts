@@ -805,3 +805,34 @@ export interface AgentSessionRequests {
   outcome?: AgentSessionRequest['outcome']; attentionRequired?: boolean; launchConfirmed?: boolean; reason?: string | null;
 }
 export interface AgentSessionCancellation extends AgentSessionRequests { cancelled: boolean; reason?: string }
+
+/** A scheduled heartbeat as the operator's browser view sees it. Event times are Unix milliseconds. */
+export interface OperatorHeartbeat {
+  id: string;
+  kind: 'own' | 'checker' | 'static';
+  sessionId: string;
+  assignmentId: string | null;
+  creator: string;
+  voice: 'agent' | 'owner';
+  intervalSeconds: number;
+  nextFireAt: string;
+  endsAt: string | null;
+  endOnFinish: boolean;
+  maxRounds: number | null;
+  role: string | null;
+  prompt: string;
+  skipNoActivity: boolean;
+  state: 'scheduled' | 'running' | 'ended' | 'failed';
+  lastFireAt: string | null;
+  lastOutcome: string | null;
+  lastSkipReason: string | null;
+  /** The target conversation, or null when its session row no longer exists. */
+  target: { title: string | null; projectSlug: string; provider: ProviderId; conversationRef: string } | null;
+}
+
+export interface OperatorHeartbeatPage { heartbeats: OperatorHeartbeat[]; nextOffset: number | null }
+
+export interface HeartbeatEvent { seq: number; runId: string | null; at: number; kind: string; detail: Record<string, unknown> }
+
+/** `nextAfter` follows an `after` read; `olderBefore` follows a `before` read. */
+export interface HeartbeatEventPage { events: HeartbeatEvent[]; nextAfter?: number | null; olderBefore?: number | null }

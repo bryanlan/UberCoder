@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fastify from 'fastify';
+import cookiePlugin from '@fastify/cookie';
 import { expect, it, vi } from 'vitest';
 import { CoordinationService } from '../src/coordination/service.js';
 import { dispatchCoordination } from '../src/coordination/transport.js';
@@ -12,6 +13,8 @@ import { OWNER_COOLDOWN_MS, heartbeatOwnerActivityKey, syntheticInputKey } from 
 import { continuationControl } from '../src/coordination/continuation.js';
 import { createHeartbeatSchema } from '../src/heartbeats/schema.js';
 import { registerHeartbeatRoutes } from '../src/routes/heartbeats.js';
+import { AuthService } from '../src/security/auth-service.js';
+import { appConfigSchema } from '../src/config/schema.js';
 import { PEER_WAKE_PROMPT } from '../src/coordination/wake.js';
 import { settle, structuredSessionFixture } from './helpers/structured-session-fixture.js';
 
@@ -21,7 +24,7 @@ function makeDue(f: ReturnType<typeof structuredSessionFixture>, id: string) {
   f.db.sqlite.prepare('update heartbeats set next_fire_at=? where id=?').run(Date.now() - 1, id);
 }
 
-async function fixture(mode = 'reply', timeoutMs = 8000) {
+async function fixture(mode = 'reply', timeoutMs = 8000, options: { realAuth?: boolean } = {}) {
   const f = structuredSessionFixture({ manager: { coordinationEnabled: true } });
   const { session } = await f.bindNew();
   const app = fastify();
@@ -36,7 +39,7 @@ async function fixture(mode = 'reply', timeoutMs = 8000) {
   const key = randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(f.root, 'person-message.key'), key, { mode: 0o600 });
   const headers = { authorization: 'Bearer ' + key };
-  const auth = { async ensureAuthenticated(request: { headers: { cookie?: string } }, reply: { code(n: number): { send(v: object): void } }) {
+  const fakeAuth = { async ensureAuthenticated(request: { headers: { cookie?: string } }, reply: { code(n: number): { send(v: object): void } }) {
     if (request.headers.cookie !== 'test-owner=fixture') {
       reply.code(401).send({ error: 'Authentication required.' });
       throw new Error('Authentication required.');
@@ -46,7 +49,15 @@ async function fixture(mode = 'reply', timeoutMs = 8000) {
   const checkers = new HeartbeatCheckers(f.manager, coordination, {
     command: [process.execPath, fixtureProgram, mode], router: '/unused-fixture-router', url: () => url, timeoutMs,
   });
-  registerHeartbeatRoutes(app, f.root, f.manager, auth as never, checkers);
+  let auth = fakeAuth as never as AuthService;
+  if (options.realAuth) {
+    // The real service enforces the signed-in browser session and its CSRF token on mutations.
+    auth = new AuthService(appConfigSchema.parse({ projectsRoot: f.root, providers: {}, security: { passwordHash: 'fixture',
+      sessionSecret: 'x'.repeat(64), trustTailscaleHeaders: true, tailscaleAllowedUserLogin: 'fixture@example.invalid' } }), f.db);
+    await app.register(cookiePlugin);
+    app.get('/auth', (request, reply) => auth.getAuthState(request, reply));
+  }
+  registerHeartbeatRoutes(app, f.root, f.manager, auth, checkers, f.db);
   f.manager.setHeartbeatChecker(checkers);
   url = await app.listen({ port: 0, host: '127.0.0.1' });
   const create = (input: object) => dispatchCoordination(coordination, { action: 'heartbeat', assignmentId: owner.id,
@@ -180,6 +191,50 @@ it.each(['agent', 'owner'] as const)('runs a %s checker in a throwaway structure
       expect.objectContaining({ kind: 'verdict' }),
       expect.objectContaining({ kind: 'ended', detail: { by: 'checker', reason: 'checker_verdict' } }),
     ]);
+  } finally { await x.close(); }
+});
+
+it('gives the signed-in operator live targets, newest-first history and a CSRF-guarded stop', async () => {
+  const x = await fixture('reply', 8000, { realAuth: true });
+  try {
+    const login = await x.app.inject({ url: '/auth', headers: { 'tailscale-user-login': 'fixture@example.invalid' } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+    const csrf = login.json().csrfToken as string;
+    const schedule = () => x.store.create({ kind: 'static', sessionId: x.session.id, assignmentId: null, creator: 'operator',
+      voice: 'owner', intervalSeconds: 600, endsAt: Date.now() + 3_600_000, prompt: 'Bryan: fixture question' });
+    const live = schedule(), ended = schedule();
+    x.store.end(ended.id, 'console', 'ends_at');
+    for (let i = 0; i < 120; i++) x.store.event(live, 'skipped', { reason: `fixture_${i}` });
+    const get = (url: string) => x.app.inject({ url, headers: { cookie } });
+
+    expect((await get('/api/heartbeats')).json().heartbeats.map((h: { id: string }) => h.id)).toEqual([ended.id, live.id]);
+    const target = { title: expect.anything(), projectSlug: x.session.projectSlug, provider: x.session.provider,
+      conversationRef: x.session.conversationRef };
+    expect((await get('/api/heartbeats?status=live')).json()).toEqual({ nextOffset: null,
+      heartbeats: [expect.objectContaining({ id: live.id, state: 'scheduled', target })] });
+    expect((await get(`/api/heartbeats/${live.id}`)).json().heartbeat).toMatchObject({ id: live.id, target });
+    expect((await get(`/api/heartbeats/${randomUUID()}`)).statusCode).toBe(404);
+
+    const latest = (await get(`/api/heartbeats/${live.id}/events?before=${Number.MAX_SAFE_INTEGER}`)).json();
+    expect(latest.events).toHaveLength(100);
+    expect([latest.events[0].detail.reason, latest.events[99].detail.reason]).toEqual(['fixture_20', 'fixture_119']);
+    const older = (await get(`/api/heartbeats/${live.id}/events?before=${latest.olderBefore}`)).json();
+    expect(older.events.map((e: { detail: { reason: string } }) => e.detail.reason)).toEqual(Array.from({ length: 20 }, (_, i) => `fixture_${i}`));
+    expect(older.olderBefore).toBeNull();
+    expect((await get(`/api/heartbeats/${live.id}/events?before=5&after=1`)).statusCode).toBe(400);
+
+    const url = `/api/heartbeats/${live.id}`;
+    expect((await x.app.inject({ method: 'DELETE', url })).statusCode).toBe(401);
+    const forged = await x.app.inject({ method: 'DELETE', url, headers: { cookie } });
+    expect(forged.statusCode).toBe(403);
+    expect(x.store.get(live.id)?.state).toBe('scheduled');
+    const stop = await x.app.inject({ method: 'DELETE', url, headers: { cookie, 'x-csrf-token': csrf } });
+    expect(stop.json()).toEqual({ stopped: true });
+    expect(x.store.get(live.id)?.state).toBe('ended');
+    expect(x.store.eventsBefore(live.id, Number.MAX_SAFE_INTEGER).events.at(-1)).toMatchObject({ kind: 'ended', detail: { by: 'operator', reason: 'stopped' } });
+    expect((await x.app.inject({ method: 'DELETE', url, headers: { cookie, 'x-csrf-token': csrf } })).json()).toEqual({ stopped: false });
+    expect((await x.app.inject({ method: 'DELETE', url: `/api/heartbeats/${randomUUID()}`, headers: { cookie, 'x-csrf-token': csrf } })).statusCode).toBe(404);
+    expect((await get('/api/heartbeats?status=live')).json().heartbeats).toEqual([]);
   } finally { await x.close(); }
 });
 

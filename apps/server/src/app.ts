@@ -231,7 +231,7 @@ export async function buildApp(options: AppOptions = {}) {
     { modelProfiles, startDefault: config.modelRouting.startDefault });
   await registerSessionRoutes(app, authService, db, projectService, sessions, images);
   registerPersonMessageRoutes(app, config.runtimeDir, sessions, projectService, providerRegistry, liveOutputReader, db);
-  registerHeartbeatRoutes(app, config.runtimeDir, sessions, authService, heartbeatCheckers);
+  registerHeartbeatRoutes(app, config.runtimeDir, sessions, authService, heartbeatCheckers, db);
   await registerModelProfileRoutes(app, authService, modelProfiles);
   registerImageRoutes(app, authService, sessions, images);
   await registerEventRoutes(app, authService, eventBus);

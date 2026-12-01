@@ -52,6 +52,9 @@ export function nextSlot(anchor: number, intervalSeconds: number, now: number, r
   return { anchor: next, at: next + Math.round((random() * 0.3 - 0.15) * interval) };
 }
 
+type EventRow = { seq: number; runId: string | null; at: number; kind: string; detail: string };
+const parseEvent = (event: EventRow) => ({ ...event, detail: JSON.parse(event.detail) as Record<string, unknown> });
+
 export class HeartbeatStore {
   onEnd?: (id: string) => void;
 
@@ -72,18 +75,24 @@ export class HeartbeatStore {
       .all(assignmentId, assignmentId, offset) as Heartbeat[];
   }
 
-  listOperator(sessionId: string | undefined, offset: number): Heartbeat[] {
+  listOperator(sessionId: string | undefined, offset: number, liveOnly = false): Heartbeat[] {
     return this.db.sqlite.prepare(`select ${fields} from heartbeats where (? is null or target_session_id=?)
-      order by rowid desc limit 51 offset ?`).all(sessionId ?? null, sessionId ?? null, offset) as Heartbeat[];
+      and (?=0 or state!='ended') order by rowid desc limit 51 offset ?`)
+      .all(sessionId ?? null, sessionId ?? null, Number(liveOnly), offset) as Heartbeat[];
   }
 
   events(id: string, after: number) {
     const events = this.db.sqlite.prepare(`select seq, run_id as runId, at, kind, detail from heartbeat_events
-      where heartbeat_id=? and seq>? order by seq limit 101`).all(id, after) as Array<{
-        seq: number; runId: string | null; at: number; kind: string; detail: string;
-      }>;
-    return { events: events.slice(0, 100).map(event => ({ ...event, detail: JSON.parse(event.detail) as unknown })),
-      nextAfter: events.length > 100 ? events[99]!.seq : null };
+      where heartbeat_id=? and seq>? order by seq limit 101`).all(id, after) as EventRow[];
+    return { events: events.slice(0, 100).map(parseEvent), nextAfter: events.length > 100 ? events[99]!.seq : null };
+  }
+
+  /** The newest 100 events before `before`, oldest first; `olderBefore` continues toward the start. */
+  eventsBefore(id: string, before: number) {
+    const events = this.db.sqlite.prepare(`select seq, run_id as runId, at, kind, detail from heartbeat_events
+      where heartbeat_id=? and seq<? order by seq desc limit 101`).all(id, before) as EventRow[];
+    const page = events.slice(0, 100).reverse();
+    return { events: page.map(parseEvent), olderBefore: events.length > 100 ? page[0]!.seq : null };
   }
 
   create(input: HeartbeatInput): Heartbeat {
@@ -223,8 +232,8 @@ export class HeartbeatStore {
 
 export function heartbeatView(row: Heartbeat) {
   const { anchorAt, runId, lastDeliveredAt, lastFinishedAt, ...view } = row;
-  return { ...view, nextFireAt: new Date(row.nextFireAt).toISOString(), endsAt: row.endsAt && new Date(row.endsAt).toISOString(),
-    lastFireAt: row.lastFireAt && new Date(row.lastFireAt).toISOString(),
+  const iso = (at: number | null) => at == null ? null : new Date(at).toISOString();
+  return { ...view, nextFireAt: new Date(row.nextFireAt).toISOString(), endsAt: iso(row.endsAt), lastFireAt: iso(row.lastFireAt),
     endOnFinish: Boolean(row.endOnFinish), skipNoActivity: Boolean(row.skipNoActivity) };
 }
 
