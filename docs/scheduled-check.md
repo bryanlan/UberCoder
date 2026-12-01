@@ -17,6 +17,14 @@ a key. These schedules and their events are private to operator endpoints.
 | `GET /api/local/heartbeats/:id/events` | Read attempts, skips, deliveries, replies, model choices and verdicts, with optional `after` sequence |
 | `DELETE /api/local/heartbeats/:id` | Stop any schedule |
 | `GET /api/heartbeats`, `GET /api/heartbeats/:id/events` | The same reads through authenticated Console browser access |
+| `GET /api/heartbeats/:id` | One schedule through browser access |
+| `DELETE /api/heartbeats/:id` | Stop any schedule from the signed-in browser; needs the session's `x-csrf-token` like every browser mutation and records `ended` by `operator` |
+
+Both lists accept `status=live` to leave out ended schedules (default `all`).
+Browser-access list rows also carry `target`: the conversation's title, project,
+provider and reference, or null when the session row is gone. Both event reads
+accept `before` instead of `after`: it returns the newest 100 events below that
+sequence, oldest first, with `olderBefore` for the next older page.
 
 Create a checker with `kind: "checker"`, `sessionId`, `intervalSeconds`,
 `role` and `prompt`. The choice of `voice: "owner"` is implicit. Optional
@@ -50,9 +58,25 @@ Gemini 4 Neon if Claude quota is unavailable, the router fails, or Opus returns
 a quota failure. The installed Neon adapter uses a bounded JSON exchange for
 the same operations. Opus uses the scoped two-tool host.
 
-The operator UI can use the authenticated reads above. The list and verdicts
-come from the Console database. No provider call is made by the scripted
-heartbeat tests.
+The list and verdicts come from the Console database. No provider call is made
+by the scripted heartbeat tests.
+
+### Heartbeats page
+
+The signed-in browser opens **Heartbeats** from the Console header (or the
+mobile menu) at `/heartbeats`. The page lists every live schedule; **Show
+ended** adds ended ones. Each row shows the target conversation as a link,
+the kind (self-wake, checker or fixed question), the voice, the cadence, the
+next fire time, the end time or end-on-finish, the state, and the last skip
+reason or else the last outcome. **History** (`?id=`) adds the prompt or fixed
+text and a newest-first timeline: each run's firing, model choice, deliveries,
+replies and verdict stay together, repeated identical skips between runs fold
+into one line, and **Load older history** pages back. **Stop** asks for
+confirmation and then calls the browser stop route. The list and the open
+history refresh every 10 seconds. Tests: the operator route test in
+`apps/server/test/heartbeat.test.ts`, `apps/web/src/pages/HeartbeatsPage.test.tsx`
+and `apps/web/e2e/heartbeats.spec.ts` (fixture schedules behind a real
+isolated login).
 
 ## Earlier external runner
 

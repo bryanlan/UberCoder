@@ -754,6 +754,8 @@ operator cooldown, Stop, provider and resource guards at delivery. The ordinary
 continuation permission and retry budget remain independent. Checker replies are
 correlated to the submitted transport turn and become available on its terminal
 event. See [the coordination contract](agent-coordination.md#scheduled-self-wake).
+The signed-in operator lists, inspects and stops schedules on the browser
+Heartbeats page; see [the operator reference](scheduled-check.md#heartbeats-page).
 
 A granted restart is an explicit one-turn action, independent of automatic recovery.
 It resolves either a session ID or a target assignment ID to the original binding,

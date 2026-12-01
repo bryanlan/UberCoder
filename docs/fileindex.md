@@ -301,6 +301,7 @@ Test and verification anchors:
 
 - `apps/server/src/wiki/{service,routes}.ts` — per-repository wiki storage, revisions, source provenance, access counts and authenticated browser routes.
 - `apps/web/src/pages/WikiPage.tsx` — project wiki reader, search, history and editor.
+- `apps/web/src/pages/HeartbeatsPage.tsx` — operator list, history timeline and stop for scheduled heartbeats.
 - `scripts/agent-coord.mjs` — `agent_wiki` MCP tool and `wiki` CLI action, alongside coordination.
 - `docs/agent-wiki.md` — page semantics, storage and pilot review.
 
