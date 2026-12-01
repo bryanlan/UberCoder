@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { HeartbeatEvent, OperatorHeartbeat } from '@agent-console/shared';
@@ -66,7 +66,8 @@ function endLabel(row: OperatorHeartbeat): string {
 }
 
 function lastLabel(row: OperatorHeartbeat): { text: string; tone: string } {
-  if (row.lastSkipReason) return { text: `Skipped: ${humanReason(row.lastSkipReason)}`, tone: 'text-amber-300' };
+  // Ending a schedule keeps its last skip; the end reason is the newer fact.
+  if (row.lastSkipReason && !(row.state === 'ended' && row.lastOutcome)) return { text: `Skipped: ${humanReason(row.lastSkipReason)}`, tone: 'text-amber-300' };
   if (row.lastOutcome) return { text: humanReason(row.lastOutcome), tone: row.lastOutcome === 'submission_failed' || row.lastOutcome === 'restart' ? 'text-rose-300' : 'text-slate-300' };
   return { text: 'Not fired yet', tone: 'text-slate-500' };
 }
@@ -248,6 +249,12 @@ function TimelineBlock({ block }: { block: Block }) {
   </div>;
 }
 
+function mergeEvents(a: HeartbeatEvent[], b: HeartbeatEvent[]): HeartbeatEvent[] {
+  const bySeq = new Map<number, HeartbeatEvent>();
+  for (const event of [...a, ...b]) bySeq.set(event.seq, event);
+  return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
+}
+
 function HeartbeatDetail({ id, fallback, onClose, onStop, stopping }: { id: string; fallback?: OperatorHeartbeat; onClose: () => void;
   onStop: (row: OperatorHeartbeat) => void; stopping: boolean }) {
   const detail = useQuery({ queryKey: ['heartbeat', id], queryFn: () => api.heartbeat(id), refetchInterval: POLL_MS });
@@ -255,12 +262,13 @@ function HeartbeatDetail({ id, fallback, onClose, onStop, stopping }: { id: stri
   const [older, setOlder] = useState<{ id: string; events: HeartbeatEvent[]; before: number | null }>();
   const olderForThis = older?.id === id ? older : undefined;
   const loadOlder = useMutation({ mutationFn: (before: number) => api.heartbeatEvents(id, before),
-    onSuccess: page => setOlder({ id, events: [...page.events, ...(olderForThis?.events ?? [])], before: page.olderBefore ?? null }) });
-  const events = useMemo(() => {
-    const bySeq = new Map<number, HeartbeatEvent>();
-    for (const event of [...(olderForThis?.events ?? []), ...(latest.data?.events ?? [])]) bySeq.set(event.seq, event);
-    return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-  }, [olderForThis, latest.data]);
+    onSuccess: page => setOlder({ id, events: mergeEvents(olderForThis?.events ?? [], page.events), before: page.olderBefore ?? null }) });
+  // Once older pages are open, keep each polled page too, so the newest window sliding forward leaves no gap.
+  useEffect(() => {
+    const page = latest.data?.events;
+    if (page) setOlder(current => current?.id === id ? { ...current, events: mergeEvents(current.events, page) } : current);
+  }, [id, latest.data]);
+  const events = useMemo(() => mergeEvents(olderForThis?.events ?? [], latest.data?.events ?? []), [olderForThis, latest.data]);
   const blocks = useMemo(() => timelineBlocks(events), [events]);
   const nextBefore = olderForThis ? olderForThis.before : latest.data?.olderBefore ?? null;
   const row = detail.data?.heartbeat ?? fallback, now = Date.now();

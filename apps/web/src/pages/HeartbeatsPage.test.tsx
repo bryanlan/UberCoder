@@ -15,7 +15,7 @@ const checker: OperatorHeartbeat = {
   lastFireAt: '2026-12-01T09:00:00.000Z', lastOutcome: 'verdict', lastSkipReason: 'turn_busy',
   target: { title: 'Planner lead', projectSlug: 'planner', provider: 'claude', conversationRef: 'conv-1' },
 };
-const ended: OperatorHeartbeat = { ...checker, id: 'hb-ended', kind: 'static', state: 'ended', lastSkipReason: null, lastOutcome: 'stopped',
+const ended: OperatorHeartbeat = { ...checker, id: 'hb-ended', kind: 'static', state: 'ended', lastSkipReason: 'turn_busy', lastOutcome: 'stopped',
   target: { ...checker.target!, title: 'Old lane' } };
 const at = Date.parse('2026-12-01T09:00:00.000Z');
 const events: HeartbeatEvent[] = [
@@ -52,6 +52,7 @@ it('lists each live heartbeat with its target link, kind, voice, cadence, timing
   const endedRow = screen.getAllByTestId('heartbeat-row')[1]!;
   expect(within(endedRow).queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
   expect(within(endedRow).getByText('Stopped')).toBeInTheDocument();
+  expect(within(endedRow).queryByText(/^Skipped/)).not.toBeInTheDocument();
 });
 
 it('opens a history with the prompt, a grouped run with its model and verdict, and folded skips', async () => {
