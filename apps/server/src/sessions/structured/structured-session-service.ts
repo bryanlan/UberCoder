@@ -50,8 +50,8 @@ export interface StructuredCallbacks {
    */
   onTurnStarted(sessionId: string, turnId: string, origin: 'user' | 'provider', replay?: boolean, adopted?: boolean): void;
   /** `replay` events come from resume backfill; the owner must not let them move recency. */
-  onItemCompleted(sessionId: string, at: string, replay?: boolean): void;
-  onTurnTerminal(sessionId: string, turnId: string, status: StructuredTerminalStatus, failure?: ProviderFailure, replay?: boolean): void;
+  onItemCompleted(sessionId: string, at: string, event: Extract<TransportEvent, { type: 'item.completed' }>): void;
+  onTurnTerminal(sessionId: string, turnId: string, status: StructuredTerminalStatus, failure?: ProviderFailure, replay?: boolean, assistantText?: string): void;
   /**
    * A request the service declined at once (an approval, an elicitation, or a question the Console cannot show). The summary can
    * carry a command or question text: the owner keeps it out of the conversation's event log.
@@ -624,11 +624,16 @@ export class StructuredSessionService {
 
   // ---- input -----------------------------------------------------------------------------------------
 
+  hasPendingRequests(sessionId: string): boolean {
+    return Boolean(this.sessions.get(sessionId)?.pendingRequests.size);
+  }
+
   /** Human text: a new turn when idle, a steer while a turn runs (falling back to a new turn if it just ended). */
   async submitHuman(
     session: Pick<BoundSession, 'id'>,
     record: Pick<QueuedInputRecord, 'requestId' | 'text'>,
     images?: TurnInput['images'],
+    idleOnly = false,
   ): Promise<{ turnId: string; mode: 'turn' | 'steer' }> {
     const state = this.requireLoaded(session);
     if (images?.length && !state.transport.capabilities.images) {
@@ -639,6 +644,7 @@ export class StructuredSessionService {
     const text = images?.length ? withoutImageInstruction(record.text) : record.text;
     const input: TurnInput = { text, images, clientMessageId: record.requestId, ...this.modelFor(state) };
     const activeTurnId = state.activeTurnId;
+    if (idleOnly && (this.turnRunning(session) || state.pendingRequests.size)) throw new StructuredBusyError();
     if (activeTurnId) {
       const steer = state.transport.steer?.bind(state.transport);
       if (state.transport.capabilities.steer === 'none' || !steer) throw new StructuredBusyError();
@@ -1143,7 +1149,7 @@ export class StructuredSessionService {
         this.safely(() => this.callbacks.onTurnStarted(id, event.turnId, event.origin, event.replay, state.adoptedTurns.has(event.turnId)), state);
         return;
       case 'item.completed':
-        this.safely(() => this.callbacks.onItemCompleted(id, nowIso(), event.replay), state);
+        this.safely(() => this.callbacks.onItemCompleted(id, nowIso(), event), state);
         return;
       case 'request.opened': {
         state.pendingRequests.add(event.requestId);
@@ -1193,7 +1199,7 @@ export class StructuredSessionService {
     if (state.activeTurnId === event.turnId) state.activeTurnId = undefined;
     if (interrupted) state.pendingInterrupt = undefined;
     this.dropRequests(state, question => question.turnId === undefined || question.turnId === event.turnId);
-    this.safely(() => this.callbacks.onTurnTerminal(id, event.turnId, status, event.failure, false), state);
+    this.safely(() => this.callbacks.onTurnTerminal(id, event.turnId, status, event.failure, false, event.assistantText), state);
     if (!event.sessionUsable) {
       void state.transport.close('error').catch(() => undefined);
       void this.lose(state, event.failure ?? { class: 'transport_error', message: 'the session can no longer take turns' });

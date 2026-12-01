@@ -1,7 +1,9 @@
 import Database from 'better-sqlite3';
 import { createCoordinationSchema, retireCoordinationEnforcement } from '../coordination/schema.js';
 
-export const CURRENT_SCHEMA_VERSION = 27;
+import { createHeartbeatSchema } from '../heartbeats/schema.js';
+
+export const CURRENT_SCHEMA_VERSION = 28;
 
 /** Shared by migration 26's partial index and the flush query: SQLite uses the index only when the query repeats this text. */
 export const BLOCKED_SUPERVISOR_HANDOFF_SQL = "key>='supervisor-handoff:' and key<'supervisor-handoff;' and json_extract(value,'$.blockedReason') is not null";
@@ -374,6 +376,7 @@ const MIGRATIONS: Migration[] = [
     // The model profile of an Antigravity session, beside the other providers' profile columns.
     if (tableExists(sqlite, 'bound_sessions')) addColumnIfMissing(sqlite, 'bound_sessions', 'antigravity_profile', 'antigravity_profile text');
   } },
+  { version: 28, name: 'heartbeats', up: createHeartbeatSchema },
 ];
 
 /**

@@ -8,7 +8,9 @@ import { peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, peerWakePauseD
 import { CONTINUATION_POLICY, continuationControl, setAwaiting, saveContinuation, setContinuation } from './continuation.js';
 import type { GrantService } from '../grants/service.js';
 import { assignmentTask, dispatchEligible, updateTask, type TaskInput } from './tasks.js';
-import { cancelSelfWake, saveSelfWake, selfWakeSchedule, type SelfWakeInput, type SelfWakeSchedule } from './self-wake.js';
+import { selfWakeView, type SelfWakeInput } from './self-wake.js';
+import { HeartbeatStore, heartbeatView, type HeartbeatRun } from '../heartbeats/store.js';
+import type { AgentHeartbeatAction } from '../heartbeats/validation.js';
 import { BroadcastBoard } from './broadcasts.js';
 import { GRANT_POLICY } from '../grants/schema.js';
 import { MAIL_NOTICE_INTERVAL_MS, acceptsMessages, expiryKey, expireMessages, hasInboxSpace, messageHash, messagePolicy, messagePolicyKey, migrateMessagePolicies, setMessagePolicy, validateMessageOptions, sendOnlyKey, withMessagePolicy } from './inbox-policy.js';
@@ -37,7 +39,8 @@ export const OUTSIDE_PILOT_NOTE = 'This repository is outside the coordination p
 export class CoordinationService {
   readonly board: BroadcastBoard;
   constructor(private readonly db: AppDatabase, readonly settings: CoordinationSettings,
-    private readonly requestWake?: () => void, private readonly grants?: GrantService) { migrateMessagePolicies(db); this.board = new BroadcastBoard(db); }
+    private readonly requestWake?: () => void, private readonly grants?: GrantService,
+    private readonly heartbeats = new HeartbeatStore(db)) { migrateMessagePolicies(db); this.board = new BroadcastBoard(db); }
 
   private event(id: string, checkout: string | null, kind: string, text: string): void {
     this.db.sqlite.prepare('insert into coordination_events(assignment_id, checkout, kind, text, timestamp) values(?,?,?,?,?)')
@@ -242,7 +245,7 @@ export class CoordinationService {
       }
       if (input.task) {
         const task = updateTask(this.db, id, input.task);
-        if (task.state === 'done') cancelSelfWake(this.db, id);
+        if (task.state === 'done') this.heartbeats.endForAssignment(id, 'task_done');
         if (task.state !== current.task?.state || (task.state === 'blocked' && task.actionNeeded !== current.task?.actionNeeded)) {
           if (task.state === 'done') {
             this.notifySupervisor(id, 'A supervised worker completed its task.', input);
@@ -260,9 +263,10 @@ export class CoordinationService {
   selfWake(id: string, input?: SelfWakeInput | null) {
     return this.db.sqlite.transaction(() => {
       const assignment = this.assignment(id);
-      if (input === undefined) return { schedule: selfWakeSchedule(this.db, id) ?? null };
+      const existing = this.heartbeats.own(id);
+      if (input === undefined) return { schedule: existing ? selfWakeView(existing) : null };
       if (input === null) {
-        cancelSelfWake(this.db, id);
+        if (existing) this.heartbeats.end(existing.id, id, 'stopped');
         return { schedule: null };
       }
       if (assignment.status !== 'active' && assignment.status !== 'waiting') throw new Error('Resume this assignment before scheduling a wake.');
@@ -275,12 +279,80 @@ export class CoordinationService {
       }
       const binding = this.structuredBinding(assignment.provider, assignment.nativeSessionId);
       if (!binding) throw new Error('Self-wake requires a unique, restorable Console conversation for this assignment.');
-      const schedule: SelfWakeSchedule = {
-        ...input, id: randomUUID(), sessionId: binding.id, state: 'scheduled',
-        nextWakeAt: new Date(Date.now() + input.intervalSeconds * 1000).toISOString(),
-      };
-      saveSelfWake(this.db, id, schedule);
-      return { schedule };
+      if (existing) this.heartbeats.end(existing.id, id, 'replaced');
+      const row = this.heartbeats.create({ kind: 'own', voice: 'agent', creator: id, assignmentId: id, sessionId: binding.id,
+        intervalSeconds: input.intervalSeconds, endsAt: input.endsAt ? Date.parse(input.endsAt) : null, prompt: input.objective });
+      return { schedule: selfWakeView(row) };
+    }).immediate();
+  }
+
+  heartbeat(id: string, input: AgentHeartbeatAction) {
+    const caller = this.assignment(id);
+    if (input.operation === 'list') {
+      const offset = input.offset ?? 0;
+      const list = this.heartbeats.listAgent(id, offset);
+      return { heartbeats: list.slice(0, 20).map(heartbeatView), nextOffset: list.length > 20 ? offset + 20 : null };
+    }
+    if (input.operation === 'stop') {
+      const row = this.heartbeats.get(input.id);
+      if (row?.voice !== 'agent' || (row.creator !== id && !(row.kind === 'own' && row.assignmentId === id))) {
+        throw new Error('Heartbeat not found.');
+      }
+      return { stopped: this.heartbeats.end(row.id, id, 'stopped') };
+    }
+    const target = this.assignment(input.targetAssignmentId ?? id);
+    if (caller.status === 'finished' || target.status === 'finished' || (target.id !== id && target.supervisorId !== id)) {
+      throw new Error('Checker heartbeats require your unfinished assignment or a worker you currently supervise.');
+    }
+    if (!acceptsMessages(this.db, target.id)) throw new Error('The target cannot receive peer messages.');
+    const binding = this.structuredBinding(target.provider, target.nativeSessionId);
+    if (!binding) throw new Error('A unique, restorable Console conversation is required.');
+    const row = this.heartbeats.create({ ...input, kind: 'checker', voice: 'agent', creator: id, assignmentId: target.id,
+      sessionId: binding.id, endsAt: input.endsAt ? Date.parse(input.endsAt) : null });
+    return { heartbeat: heartbeatView(row) };
+  }
+
+  /** The wake is submitted in the same session lock as insertion. The normal peer tick never retries it. */
+  enqueueHeartbeatPeer(run: HeartbeatRun, messageId: string, text: string, validFor: number): boolean {
+    const recipient = run.assignmentId;
+    if (!recipient || run.voice !== 'agent') return false;
+    expireMessages(this.db);
+    if (!acceptsMessages(this.db, recipient) || !hasInboxSpace(this.db, recipient, 'P1')) return false;
+    const now = new Date().toISOString();
+    this.db.sqlite.transaction(() => {
+      this.db.sqlite.prepare(`insert or ignore into coordination_assignments
+        (id,provider,native_session_id,token_hash,description,status,pid,process_start,started_at,last_seen_at)
+        values (?,'codex',?,?,'Heartbeat checker','finished',0,'',?,?)`)
+        .run(run.id, `heartbeat:${run.id}`, digest(randomUUID()), now, now);
+      this.db.meta.set(sendOnlyKey(run.id), 'true');
+      this.db.sqlite.prepare('insert into coordination_messages values(?,?,?,?,?,null,null)').run(messageId, run.id, recipient,
+        `[Heartbeat checker] ${text}`, now);
+      setMessagePolicy(this.db, messageId, run.id, recipient, `[Heartbeat checker] ${text}`, {
+        origin: 'heartbeat', priority: 'P1', validFor,
+        wakeReason: 'The scheduled review needs a response in this turn so the checker can finish its bounded review.',
+      });
+    }).immediate();
+    return true;
+  }
+
+  closeInterruptedHeartbeatPeers(): void {
+    const rows = this.db.sqlite.prepare(`select m.id from coordination_messages m join meta p on p.key='inbox-message:'||m.id
+      where m.acknowledged_at is null and json_extract(p.value,'$.origin')='heartbeat'`).all() as Array<{ id: string }>;
+    for (const row of rows) this.closeHeartbeatPeer(row.id);
+  }
+
+  heartbeatPeerSuppliedAt(messageId: string): string | undefined {
+    return messagePolicy(this.db, messageId).suppliedAt;
+  }
+
+  closeHeartbeatPeer(messageId: string): void {
+    this.db.sqlite.transaction(() => {
+      const policy = messagePolicy(this.db, messageId);
+      if (policy.origin !== 'heartbeat' || policy.acknowledgedAt || policy.expired) return;
+      this.db.sqlite.prepare('delete from coordination_messages where id=?').run(messageId);
+      this.db.sqlite.prepare('delete from meta where key=?').run(expiryKey(messageId, policy.expiresAt));
+      const { wakeReason: _reason, ...receipt } = policy;
+      this.db.meta.set(messagePolicyKey(messageId), JSON.stringify({ ...receipt, expired: true }));
     }).immediate();
   }
 
@@ -556,7 +628,7 @@ export class CoordinationService {
   finish(id: string, summary: string, options: MessageOptions = {}, notifiedSupervisorId?: string) {
     return this.db.sqlite.transaction(() => {
       const current = this.assignment(id);
-      cancelSelfWake(this.db, id);
+      this.heartbeats.endForAssignment(id, 'assignment_finished');
       if (current.status === 'finished') return { finished: true };
       if (current.supervisorId && current.task?.state !== 'done') validateMessageOptions(options);
       setContinuation(this.db, id, 'waiting_for_input');
@@ -602,7 +674,7 @@ export class CoordinationService {
       const finish = this.db.sqlite.prepare("update coordination_assignments set status='finished' where id=? and status='disconnected'");
       const closed = ids.filter((id) => finish.run(id).changes > 0);
       for (const id of closed) {
-        cancelSelfWake(this.db, id);
+        this.heartbeats.endForAssignment(id, 'assignment_finished');
         setContinuation(this.db, id, 'waiting_for_input');
         this.event(id, null, 'finished', STALE_ASSIGNMENT_NOTE);
       }

@@ -13,7 +13,7 @@ import type { ProviderAdapter } from '../providers/types.js';
 import type { ProviderRunState } from '../providers/types.js';
 import { RealtimeEventBus } from '../realtime/event-bus.js';
 import { TransportPluginRegistry } from '../providers/transport/registry.js';
-import { NotSentError, PreviousTurnActiveError, SendRejectedError, type LineTransportFactory, type PluginContext, type ProviderFailure } from '../providers/transport/types.js';
+import { NotSentError, PreviousTurnActiveError, SendRejectedError, type LineTransportFactory, type PluginContext, type ProviderFailure, type TransportEvent } from '../providers/transport/types.js';
 import { terminateHost } from '../providers/transport/line-transport.js';
 import {
   StructuredBusyError,
@@ -44,7 +44,9 @@ import { isTreeVisibleBoundSession } from '../lib/bound-session-state.js';
 import { PEER_WAKE_PROMPT, UNATTENDED_CONTINUATION_PROMPT, GRANTED_RESTART_PROMPT, scheduledWakePrompt, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, setPeerWakePaused, peerWakeRestoreKey, peerWakePauseDetailsKey, type PeerWakeAttempt, type WakeBlock, type AutomaticInputPause } from '../coordination/wake.js';
 import { expireMessages, messagePolicy, migrateMessagePolicies } from '../coordination/inbox-policy.js';
 import { alertOverdueAwait, continuationControl, CONTINUATION_DELAYS_MS, pendingContinuation, prepareContinuation, saveContinuation, setContinuation, signalContinuation } from '../coordination/continuation.js';
-import { saveSelfWake, selfWakeSchedule, type SelfWakeSchedule } from '../coordination/self-wake.js';
+import { HeartbeatStore, type Heartbeat, type HeartbeatRun } from '../heartbeats/store.js';
+import { OWNER_COOLDOWN_MS, heartbeatOwnerActivityKey, heartbeatStopKey, syntheticInputKey,
+  type HeartbeatBlock, type HeartbeatDelivery, type HeartbeatTurn } from '../heartbeats/input.js';
 
 const SESSION_COMPLETION_IDLE_MS = 60_000;
 /** A queued message that the transport keeps refusing before it writes anything fails after this long. */
@@ -337,6 +339,9 @@ export class SessionManager {
   private autoTrackActiveLaunches = 0;
   private reconciliationRun?: Promise<void>;
   private assignmentWakeRun?: Promise<void>;
+  readonly heartbeats: HeartbeatStore;
+  private heartbeatChecker?: { start(run: HeartbeatRun): void; unavailable(): HeartbeatBlock | undefined };
+  private heartbeatTurns = new Map<string, { selected?: string; turns: Map<string, HeartbeatTurn> }>();
   private wakeRequested = false;
   private readonly coordinationEnabled: boolean;
   /** Set once coordination exists. A provider with no session-start hook (Vibe) calls it after its process is up. */
@@ -372,6 +377,8 @@ export class SessionManager {
     this.readMemInfo = options.readMemInfo ?? (() => fs.readFileSync('/proc/meminfo', 'utf8'));
     fs.mkdirSync(this.runtimeDir, { recursive: true });
     this.inputQueue = new InputQueue(db.sqlite);
+    this.heartbeats = new HeartbeatStore(db);
+    this.heartbeats.reconcile();
     this.runtimes = new SessionRuntimeRegistry({
       onSlowCommand: ({ sessionId, label, elapsedMs }) => {
         this.logger?.warn(
@@ -422,8 +429,9 @@ export class SessionManager {
       },
       callbacks: {
         onTurnStarted: (sessionId, turnId, origin, replay, adopted) => this.handleStructuredTurnStarted(sessionId, turnId, origin, replay, adopted),
-        onItemCompleted: (sessionId, at, replay) => this.handleStructuredItemCompleted(sessionId, at, replay),
-        onTurnTerminal: (sessionId, turnId, status, failure, replay) => this.handleStructuredTurnTerminal(sessionId, turnId, status, failure, replay),
+        onItemCompleted: (sessionId, at, event) => this.handleStructuredItemCompleted(sessionId, at, event),
+        onTurnTerminal: (sessionId, turnId, status, failure, replay, assistantText) =>
+          this.handleStructuredTurnTerminal(sessionId, turnId, status, failure, replay, assistantText),
         onRequest: (sessionId, kind, summary) => this.appendStructuredStatus(sessionId, kind === 'question'
           // A question that cannot be shown can hold something secret, and a question's text stays out of the log; the server log has the details.
           ? 'Declined a question the Console cannot show' : `Declined a provider request: ${summary}`),
@@ -621,11 +629,17 @@ export class SessionManager {
   }
 
   private pauseAutomaticInput(sessionId: string, code: AutomaticInputPause['code'], reason: string): void {
+    if (code === 'human_input' || code === 'human_keys') {
+      this.db.meta.set(heartbeatOwnerActivityKey(sessionId), String(Date.now()));
+    } else {
+      this.db.meta.set(heartbeatStopKey(sessionId), code);
+    }
     const session = this.db.boundSessions.getById(sessionId);
     const assignment = session && this.assignmentForSession(session);
     if (assignment) {
       setPeerWakePaused(this.db, assignment.id, true, { sessionId, code, reason, timestamp: nowIso() });
-      setContinuation(this.db, assignment.id, 'waiting_for_input');
+      const control = setContinuation(this.db, assignment.id, 'waiting_for_input');
+      if (code === 'human_input' || code === 'human_keys') this.db.meta.set(`heartbeat-owner-revision:${assignment.id}`, String(control.revision));
     }
   }
 
@@ -636,14 +650,208 @@ export class SessionManager {
 
   /** Bounded unattended work and inbox delivery; ambiguous input is never replayed. */
   wakePendingAssignments(): Promise<void> {
-    if (this.stopped || !this.coordinationEnabled) return Promise.resolve();
+    if (this.stopped) return Promise.resolve();
     this.wakeRequested = true;
     if (this.assignmentWakeRun) return this.assignmentWakeRun;
     this.assignmentWakeRun = (async () => {
-      do { this.wakeRequested = false; await this.drainAssignments(); }
+      do {
+        this.wakeRequested = false;
+        if (this.coordinationEnabled) await this.drainAssignments();
+        if (!this.wakeRequested) await this.drainHeartbeats();
+      }
       while (this.wakeRequested && !this.stopped);
     })().finally(() => { this.assignmentWakeRun = undefined; });
     return this.assignmentWakeRun;
+  }
+
+  heartbeatAssignmentId(session: BoundSession): string | null {
+    return this.assignmentForSession(session)?.id ?? null;
+  }
+
+  setHeartbeatChecker(checker: NonNullable<SessionManager['heartbeatChecker']>): void {
+    this.heartbeatChecker = checker;
+  }
+
+  private heartbeatBlock(row: Heartbeat): HeartbeatBlock | undefined {
+    const session = this.db.boundSessions.getById(row.sessionId);
+    if (this.stopped) return { reason: 'shutdown' };
+    if (!session || session.status !== 'bound' || this.getCurrentRestorableSession(session)?.id !== session.id
+      || session.conversationRef.startsWith('pending:')) return { reason: 'binding_changed' };
+    const assignment = this.assignmentForSession(session);
+    if (row.assignmentId && row.assignmentId !== assignment?.id) return { reason: 'binding_changed' };
+    if (session.manualSuspendedAt) return { reason: 'manual_suspend' };
+    if (this.db.meta.get(heartbeatStopKey(session.id))) return { reason: 'stop' };
+    if (assignment && peerWakePaused(this.db, assignment.id)) {
+      const data = this.db.meta.get(peerWakePauseDetailsKey(assignment.id));
+      const code = data && (JSON.parse(data) as AutomaticInputPause).code;
+      if (code !== 'human_input' && code !== 'human_keys') return { reason: 'stop' };
+    }
+    if (session.runFailure) return { reason: 'provider_failure' };
+    if (session.launchContext && this.hasActiveLaunchAuthority?.(session) === false) return { reason: 'launch_authority_expired' };
+    if (session.modelProfileRequest) return { reason: 'model_change' };
+    const now = Date.now();
+    if (this.structured.hasPendingRequests(session.id)) return { reason: 'approval_pending', retryAt: now + 15_000 };
+    if (session.isWorking || this.providerTurnIsWorking(session.id) || this.structured.turnRunning(session)) {
+      return { reason: 'turn_busy', retryAt: now + 15_000 };
+    }
+    const owner = this.db.meta.get(heartbeatOwnerActivityKey(session.id));
+    const cooldown = Number(owner ?? 0) + OWNER_COOLDOWN_MS;
+    if (owner && now < cooldown) return { reason: 'owner_active', retryAt: cooldown };
+    if (session.queuedInputs?.length) return { reason: 'human_input_queued', retryAt: now + 15_000 };
+    if (session.pressureSuspendedAt) return { reason: 'pressure_suspend' };
+    if (this.pressureSuspendAvailableBytes !== undefined) {
+      const available = this.availableMemoryBytes();
+      if (available === undefined || available < this.pressureSuspendAvailableBytes) return { reason: 'memory_pressure' };
+    }
+    if (row.kind === 'own' && assignment) {
+      const control = continuationControl(this.db, assignment.id);
+      if (control.continuation !== 'unattended' && this.db.meta.get(`heartbeat-owner-revision:${assignment.id}`) !== String(control.revision)) {
+        return { reason: 'waiting_for_input', retryAt: now + 15_000 };
+      }
+      if (assignmentTask(this.db, assignment.id)?.state === 'blocked'
+        || ['blocked', 'stalled', 'submitting'].includes(control.recovery?.status ?? '')) return { reason: 'continuation_blocked' };
+    }
+    if (row.kind === 'checker' && row.voice === 'agent' && assignment && row.creator !== assignment.id
+      && continuationControl(this.db, assignment.id).supervisorId !== row.creator) return { reason: 'supervision_changed' };
+  }
+
+  private async drainHeartbeats(): Promise<void> {
+    // Expiry is checked even while a checker process is running.
+    for (const scheduled of this.heartbeats.due()) {
+      try {
+        const row = this.heartbeats.get(scheduled.id);
+        if (!row || row.state === 'ended') continue;
+        if (row.endsAt != null && row.endsAt <= Date.now()) {
+          this.heartbeats.end(row.id, 'console', 'ends_at');
+          continue;
+        }
+        if (row.state !== 'scheduled') continue;
+        const status = row.assignmentId ? this.db.sqlite.prepare('select status from coordination_assignments where id=?')
+          .get(row.assignmentId) as { status: string } | undefined : undefined;
+        if (row.endOnFinish && status?.status === 'finished') {
+          this.heartbeats.end(row.id, 'console', 'assignment_finished');
+          continue;
+        }
+        if (this.heartbeats.hasRunningChecker(row.sessionId)) {
+          this.heartbeats.skip(row, 'checker_active', Date.now() + 15_000);
+          continue;
+        }
+        const block = this.heartbeatBlock(row);
+        if (block) {
+          this.heartbeats.skip(row, block.reason, block.retryAt);
+          continue;
+        }
+        const session = this.mustGetSession(row.sessionId);
+        if (row.skipNoActivity && row.lastFinishedAt != null && Date.parse(session.lastActivityAt ?? session.startedAt) <= row.lastFinishedAt) {
+          this.heartbeats.skip(row, 'no_new_activity');
+          continue;
+        }
+        const checkerBlock = row.kind === 'checker' ? (this.heartbeatChecker
+          ? this.heartbeatChecker.unavailable() : { reason: 'checker_unavailable' }) : undefined;
+        if (checkerBlock || (row.voice === 'agent' && !this.coordinationEnabled)) {
+          this.heartbeats.skip(row, checkerBlock?.reason ?? 'coordination_disabled', checkerBlock?.retryAt);
+          continue;
+        }
+        const run = this.heartbeats.start(row);
+        if (!run) continue;
+        try {
+          if (run.kind === 'checker') {
+            this.heartbeatChecker!.start(run);
+            continue;
+          }
+          const result = await this.deliverHeartbeat(run, run.prompt);
+          if ('turnId' in result) {
+            this.heartbeats.delivered(run);
+            this.heartbeats.settle(run, 'delivered');
+          } else {
+            this.heartbeats.deferRun(run, result.reason, result.retryAt);
+          }
+        } catch {
+          this.heartbeats.settle(run, 'submission_failed', 'submission_failed');
+        }
+      } catch {
+        this.logger?.warn({}, 'Heartbeat scheduling failed; the next tick will recheck eligibility.');
+      }
+    }
+  }
+
+  /** All three deliveries use the same session lock and recheck eligibility immediately before calling the provider. */
+  deliverHeartbeat(run: HeartbeatRun, text: string, enqueuePeer?: () => boolean): Promise<HeartbeatDelivery> {
+    return this.runtimes.run(run.sessionId, 'heartbeat', async () => {
+      const check = () => !this.heartbeats.running(run) || (run.endsAt != null && run.endsAt <= Date.now())
+        ? { reason: 'ended' } : this.heartbeatBlock(run);
+      const initial = check();
+      if (initial) return initial;
+      let session = this.mustGetSession(run.sessionId);
+      const project = await this.recoveryDependencies?.projectService.getProjectBySlug(session.projectSlug);
+      if (!project || !this.recoveryDependencies?.projectService.getMergedProviderSettings(project, session.provider).enabled) {
+        return { reason: 'provider_disabled' };
+      }
+      const beforeRestore = check();
+      if (beforeRestore) return beforeRestore;
+      if (!this.structured.alive(session)) {
+        const restored = await this.restoreSession(session);
+        if (!restored) return { reason: 'restore_failed' };
+        session = restored;
+      }
+      await this.runRecovery.refresh(session.id);
+      const beforeSend = check();
+      if (beforeSend) return beforeSend;
+      const capture = { selected: undefined as string | undefined, turns: new Map<string, HeartbeatTurn>() };
+      if (run.kind === 'checker') this.heartbeatTurns.set(session.id, capture);
+      try {
+        let turnId!: string;
+        if (run.voice === 'owner') {
+          this.assertAdmissibleText(session.id, text);
+          let rejected: HeartbeatBlock | undefined;
+          try {
+            await this.submitStructuredText(session, text, {
+              synthetic: true,
+              beforeSend: () => {
+                rejected = check();
+                if (rejected) throw new Error(rejected.reason);
+              },
+              submitted: id => { turnId = id; },
+            });
+          } catch (error) {
+            if (rejected) return rejected;
+            if (error instanceof SessionInputRejectedError && this.structured.turnRunning(session)) {
+              return { reason: 'turn_busy', retryAt: Date.now() + 15_000 };
+            }
+            throw error;
+          }
+        } else {
+          if (enqueuePeer && !enqueuePeer()) return { reason: 'inbox_unavailable' };
+          const prompt = run.kind === 'own' ? scheduledWakePrompt(text) : PEER_WAKE_PROMPT;
+          const delivery = await this.structured.deliverAutomatic(session, prompt);
+          if (delivery.status === 'deferred') return check() ?? { reason: 'provider_deferred', retryAt: Date.now() + 15_000 };
+          if (delivery.status !== 'submitted' || !delivery.turnId) throw new Error('Provider did not confirm heartbeat input.');
+          turnId = delivery.turnId;
+          const timestamp = nowIso();
+          const finished = capture.turns.get(turnId)?.status;
+          const updated = this.updateBoundSessionFields(session.id, {
+            isWorking: finished === undefined ? this.structured.turnRunning(session) : finished === 'waiting',
+            lastActivityAt: timestamp, updatedAt: timestamp,
+          });
+          this.appendEvent(updated, { type: 'status', text: run.kind === 'own' ? 'Started scheduled objective reminder.'
+            : 'Started peer-inbox response without changing continuation permission.', timestamp });
+          this.eventBus.emit({ type: 'session.updated', session: updated });
+        }
+        capture.selected = turnId;
+        for (const id of capture.turns.keys()) if (id !== turnId) capture.turns.delete(id);
+        return { turnId };
+      } finally {
+        if (!capture.selected && this.heartbeatTurns.get(session.id) === capture) this.heartbeatTurns.delete(session.id);
+      }
+    });
+  }
+
+  heartbeatReply(sessionId: string, turnId: string): HeartbeatTurn {
+    return this.heartbeatTurns.get(sessionId)?.turns.get(turnId) ?? { status: 'waiting' };
+  }
+
+  releaseHeartbeatReply(sessionId: string, turnId: string): void {
+    if (this.heartbeatTurns.get(sessionId)?.selected === turnId) this.heartbeatTurns.delete(sessionId);
   }
 
   private async drainAssignments(): Promise<void> {
@@ -679,8 +887,10 @@ export class SessionManager {
             && attempt.status === 'deferred' && !!attempt.nextAttemptAt && Date.now() >= Date.parse(attempt.nextAttemptAt);
           const messages = this.db.sqlite.prepare(`select id, supplied_at as suppliedAt from coordination_messages
             where recipient_id=? and acknowledged_at is null order by created_at, id`).all(recipient.id) as Array<{ id: string; suppliedAt: string | null }>;
-          const eligible = messages.filter(message => messagePolicy(this.db,message.id).priority === 'P1'
-            || (!message.suppliedAt && dispatchEligible(this.db, message.id))).flatMap((message) => {
+          const eligible = messages.filter(message => {
+            const policy = messagePolicy(this.db, message.id);
+            return policy.origin !== 'heartbeat' && (policy.priority === 'P1' || (!message.suppliedAt && dispatchEligible(this.db, message.id)));
+          }).flatMap((message) => {
             const initialKey = peerWakeAttemptKey(message.id), stored = this.db.meta.get(initialKey);
             if (!stored) return [{ id: message.id, key: initialKey }];
             const initial = JSON.parse(stored) as PeerWakeAttempt, key = peerWakeFollowupKey(message.id);
@@ -726,8 +936,8 @@ export class SessionManager {
         if (current.runFailure) return; // Typed provider failures use the single RunRecovery budget.
         const peerResponse = pending().length > 0;
         if (!peerResponse && ['done', 'blocked'].includes(assignmentTask(this.db, recipient.id)?.state ?? '')) return;
-        const schedule = selfWakeSchedule(this.db, recipient.id);
-        const boundSchedule = schedule?.sessionId === session.id ? schedule : undefined;
+        const schedule = this.heartbeats.own(recipient.id);
+        const boundSchedule = schedule?.sessionId === session.id;
         // The opt-in schedule owns the cadence for this binding. Peer wake still
         // takes precedence and doesn't consume a scheduled tick.
         // Inbox turns do not advance the work budget while delivering the result.
@@ -742,25 +952,15 @@ export class SessionManager {
           });
           if (signalled) this.requestAssignmentWake();
         }
-        const scheduledWake = peerResponse ? undefined : boundSchedule;
-        const workResponse = !peerResponse && !scheduledWake;
-        const scheduledAllowed = (permission: typeof control, state: SelfWakeSchedule['state']) => {
-          const latest = selfWakeSchedule(this.db, recipient.id);
-          return latest?.id === scheduledWake?.id && latest?.state === state
-            && !['blocked', 'stalled', 'submitting'].includes(permission.recovery?.status ?? '');
-        };
-        if (this.stopped || (workResponse && !pendingContinuation(control))
-          || (scheduledWake && (Date.now() < Date.parse(scheduledWake.nextWakeAt) || !scheduledAllowed(control, 'scheduled')))) return;
+        const workResponse = !peerResponse;
+        if (this.stopped || (workResponse && (boundSchedule || !pendingContinuation(control)))) return;
         const revision = control.revision;
-        const permissionAllows = (permission: typeof control, state: SelfWakeSchedule['state']) =>
+        const permissionAllows = (permission: typeof control) =>
           peerResponse || (permission.continuation === 'unattended' && permission.revision === revision
             && !['done', 'blocked'].includes(assignmentTask(this.db, recipient.id)?.state ?? '')
-            && (scheduledWake ? scheduledAllowed(permission, state)
-              : !permission.awaiting && selfWakeSchedule(this.db, recipient.id)?.sessionId !== session.id));
-        const launchAuthorityAllows = (bound: BoundSession) =>
-          !scheduledWake || !bound.launchContext || this.hasActiveLaunchAuthority?.(bound) !== false;
-        const allowed = () => !this.stopped && !!current && launchAuthorityAllows(current) && !peerWakePaused(this.db, recipient.id)
-          && permissionAllows(continuationControl(this.db, recipient.id), 'scheduled');
+            && !permission.awaiting && this.heartbeats.own(recipient.id)?.sessionId !== session.id);
+        const allowed = () => !this.stopped && !!current && !peerWakePaused(this.db, recipient.id)
+          && permissionAllows(continuationControl(this.db, recipient.id));
         if (!allowed()) return;
         const project = await this.recoveryDependencies?.projectService.getProjectBySlug(current.projectSlug);
         if (!project) return;
@@ -780,10 +980,6 @@ export class SessionManager {
               } satisfies PeerWakeAttempt));
               return;
             }
-            if (scheduledWake) {
-              if (allowed()) saveSelfWake(this.db, recipient.id, { ...scheduledWake, state: 'blocked', reason });
-              return;
-            }
             control = continuationControl(this.db, recipient.id);
             if (control.revision === revision && control.continuation === 'unattended') {
               const attempts = (control.recovery?.attempts ?? 0) + 1;
@@ -801,8 +997,7 @@ export class SessionManager {
         if (this.stopped) return;
         current = this.db.boundSessions.getById(current.id);
         const assignment = this.db.sqlite.prepare('select status from coordination_assignments where id=?').get(recipient.id) as { status: string } | undefined;
-        const prompt = scheduledWake ? scheduledWakePrompt(scheduledWake.objective)
-          : workResponse ? UNATTENDED_CONTINUATION_PROMPT : PEER_WAKE_PROMPT;
+        const prompt = workResponse ? UNATTENDED_CONTINUATION_PROMPT : PEER_WAKE_PROMPT;
         if (!allowed() || !current || this.getCurrentRestorableSession(current)?.id !== current.id
           || !assignment || (!peerResponse && assignment.status === 'finished') || current.status !== 'bound'
           || current.runFailure || current.isWorking || this.providerTurnIsWorking(current.id)
@@ -821,7 +1016,7 @@ export class SessionManager {
             return { code: pause?.code ?? 'paused_without_reason', reason: pause?.reason ?? 'Automatic input is paused; the existing record predates pause-reason capture.' };
           }
           const permission = continuationControl(this.db, recipient.id);
-          if (!permissionAllows(permission, 'submitting'))
+          if (!permissionAllows(permission))
             return { code: 'permission_changed', reason: 'The unattended work permission or schedule changed during submission.' };
           const state = this.db.sqlite.prepare('select status from coordination_assignments where id=?').get(recipient.id) as { status: string } | undefined;
           if (!state || (!peerResponse && state.status === 'finished')) return { code: 'assignment_finished', reason: 'The assignment finished during submission.' };
@@ -830,7 +1025,6 @@ export class SessionManager {
             || latest.provider !== recipient.provider
             || (latest.conversationRef !== recipient.nativeSessionId && latest.resumeConversationRef !== recipient.nativeSessionId))
             return { code: 'binding_changed', reason: 'The current provider binding changed during submission.' };
-          if (!launchAuthorityAllows(latest)) return { code: 'launch_authority_expired', reason: 'The agent-launched session no longer has active authority.' };
           if (latest.manualSuspendedAt) return { code: 'manual_suspend', reason: 'The session was manually suspended.' };
           if (latest.pressureSuspendedAt) return { code: 'pressure_suspend', reason: 'The session was suspended for memory pressure.' };
           if (latest.modelProfileRequest) return { code: 'model_change', reason: 'A model change is queued.' };
@@ -865,14 +1059,6 @@ export class SessionManager {
               ...(status === 'deferred' ? { nextAttemptAt: new Date(Date.now() + 15_000).toISOString() } : {}) } satisfies PeerWakeAttempt));
         };
         saveAttempt('submitting');
-        if (scheduledWake) saveSelfWake(this.db, recipient.id, { ...scheduledWake, state: 'submitting',
-          reason: 'If no provider acknowledgement is recorded, review the conversation before setting a new schedule.' });
-        const settleScheduledWake = (update: Pick<SelfWakeSchedule, 'state' | 'reason'> & Partial<Pick<SelfWakeSchedule, 'lastSubmittedAt' | 'nextWakeAt'>>) => {
-          if (!scheduledWake) return;
-          const latest = selfWakeSchedule(this.db, recipient.id);
-          if (latest?.id !== scheduledWake.id || latest.state !== 'submitting') return;
-          saveSelfWake(this.db, recipient.id, { ...scheduledWake, ...update });
-        };
         const consumedSignals = new Set(control.signals.map(signal => signal.key));
         if (workResponse) {
           const attempts = (control.recovery?.attempts ?? 0) + 1;
@@ -906,10 +1092,6 @@ export class SessionManager {
           }
           if (delivery.status === 'failed') throw new Error(delivery.reason ?? 'The session did not accept the notice.');
           saveAttempt('submitted');
-          if (scheduledWake) settleScheduledWake({
-            state: 'scheduled', reason: undefined, lastSubmittedAt: timestamp,
-            nextWakeAt: new Date(Date.parse(timestamp) + scheduledWake.intervalSeconds * 1000).toISOString(),
-          });
           if (workResponse && allowed()) {
             control = continuationControl(this.db, recipient.id);
             control.recovery = { ...control.recovery!, status: 'submitted' };
@@ -918,8 +1100,7 @@ export class SessionManager {
           }
           if (restoreRecord) this.db.meta.set(peerWakeRestoreKey(current.id), '');
           const updated = this.updateBoundSessionFields(current.id, { isWorking: true, lastActivityAt: timestamp, updatedAt: timestamp });
-          this.appendEvent(updated, { type: 'status', text: scheduledWake ? 'Started scheduled objective reminder.'
-            : peerResponse ? 'Started peer-inbox response without changing continuation permission.'
+          this.appendEvent(updated, { type: 'status', text: peerResponse ? 'Started peer-inbox response without changing continuation permission.'
             : 'Started unattended continuation of the existing authorized assignment.', timestamp });
           this.eventBus.emit({ type: 'session.updated', session: updated });
         } catch (error) {
@@ -929,8 +1110,7 @@ export class SessionManager {
           const deferred = !rejection && !submissionInvoked;
           const reason = error instanceof Error ? error.message : 'Provider input failed.';
           saveAttempt(deferred ? 'deferred' : 'failed', reason, block);
-          settleScheduledWake({ state: deferred ? 'scheduled' : 'blocked', reason });
-          const inputKind = scheduledWake ? 'scheduled reminder' : peerResponse ? 'inbox' : 'work';
+          const inputKind = peerResponse ? 'inbox' : 'work';
           this.appendEvent(current, { type: 'status', timestamp: nowIso(), text: rejection
             ? `Automatic ${inputKind} input was not sent, and sending it again would fail the same way: ${reason}`
             : `Automatic ${inputKind} input ${deferred ? 'deferred before submission' : 'failed with uncertain delivery'}: ${reason}` });
@@ -1829,21 +2009,23 @@ export class SessionManager {
     }
   }
 
-  async sendInput(sessionId: string, text: string): Promise<SessionCommandResult> {
+  async sendInput(sessionId: string, text: string, synthetic = false): Promise<SessionCommandResult> {
     this.assertAdmissibleText(sessionId, text);
-    this.inputQueue.advanceRevision(sessionId);
-    this.pauseAutomaticInput(sessionId, 'human_input', 'A human conversation input was requested.');
-    this.runRecovery.cancel(sessionId);
-    return await this.runtimes.run(sessionId, 'sendInput', () => this.sendInputInternal(sessionId, text));
+    if (!synthetic) {
+      this.inputQueue.advanceRevision(sessionId);
+      this.pauseAutomaticInput(sessionId, 'human_input', 'A human conversation input was requested.');
+      this.runRecovery.cancel(sessionId);
+    }
+    return await this.runtimes.run(sessionId, 'sendInput', () => this.sendInputInternal(sessionId, text, synthetic));
   }
 
-  private async sendInputInternal(sessionId: string, text: string): Promise<SessionCommandResult> {
+  private async sendInputInternal(sessionId: string, text: string, synthetic: boolean): Promise<SessionCommandResult> {
     const session = this.mustGetSession(sessionId);
     const liveSession = await this.refreshSessionState(session, { resumeIdle: true });
     if (!liveSession) {
       throw new SessionInputRejectedError(SESSION_NOT_RUNNING_INPUT_MESSAGE);
     }
-    return await this.submitStructuredText(liveSession, text);
+    return await this.submitStructuredText(liveSession, text, { synthetic });
   }
 
   /**
@@ -2657,6 +2839,7 @@ export class SessionManager {
       }
       // A question the agent asked in a message is answered with a message of the person's: it counts as their input.
       if (sent.message) this.recordStructuredHumanInput(session, sent.message, randomUUID());
+      else this.db.meta.set(heartbeatOwnerActivityKey(session.id), String(Date.now()));
       return this.mustGetSession(sessionId);
     });
   }
@@ -2704,23 +2887,27 @@ export class SessionManager {
     return error;
   }
 
-  private async submitStructuredText(session: BoundSession, text: string): Promise<SessionCommandResult> {
+  private async submitStructuredText(session: BoundSession, text: string,
+    options?: { synthetic?: boolean; beforeSend?: () => void; submitted?: (turnId: string) => void }): Promise<SessionCommandResult> {
     await this.routeAutoBeforeTurn(session, text);
     const requestId = randomUUID();
     try {
-      await this.structured.submitHuman(session, { requestId, text }, structuredImages(text, this.imageStoreDir));
+      options?.beforeSend?.();
+      const { turnId } = await this.structured.submitHuman(session, { requestId, text }, structuredImages(text, this.imageStoreDir),
+        options?.beforeSend !== undefined);
+      options?.submitted?.(turnId);
     } catch (error) {
       throw this.structuredInputError(error);
     }
-    return this.recordStructuredHumanInput(session, text, requestId);
+    return this.recordStructuredHumanInput(session, text, requestId, options?.synthetic);
   }
 
   /** A message the person sent reached the provider: it is their activity, and the conversation log records it. */
-  private recordStructuredHumanInput(session: BoundSession, text: string, requestId: string): SessionCommandResult {
+  private recordStructuredHumanInput(session: BoundSession, text: string, requestId: string, synthetic = false): SessionCommandResult {
     const inputAt = nowIso();
     this.recordTypedInput(session, requestId, text, inputAt, 'immediate');
     const updated = this.updateBoundSessionFields(session.id, { updatedAt: inputAt, lastActivityAt: inputAt });
-    const recordedUserInput = recordedUserInputFromEvent(this.appendEvent(updated, { type: 'user-input', text, timestamp: inputAt }));
+    const recordedUserInput = recordedUserInputFromEvent(this.appendEvent(updated, { type: 'user-input', text, timestamp: inputAt }, synthetic));
     return sessionCommandResult(updated, recordedUserInput);
   }
 
@@ -3185,9 +3372,13 @@ export class SessionManager {
     this.publishStructuredScreen(sessionId);
   }
 
-  private handleStructuredItemCompleted(sessionId: string, at: string, replay = false): void {
-    const session = replay ? undefined : this.structuredRow(sessionId);
+  private handleStructuredItemCompleted(sessionId: string, at: string, event: Extract<TransportEvent, {type: 'item.completed'}>): void {
+    const session = event.replay ? undefined : this.structuredRow(sessionId);
     if (!session) return;
+    const capture = this.heartbeatTurns.get(sessionId);
+    if (event.assistantText?.trim() && capture && (!capture.selected || capture.selected === event.turnId)) {
+      capture.turns.set(event.turnId, { status: 'waiting', text: event.assistantText });
+    }
     this.structuredMonitor(sessionId).itemCompleted(at);
     // Output from a failed turn that is stopped does not move recency, as with terminal output.
     if (!(session.runFailure && session.runFailure.status !== 'retrying')) {
@@ -3205,10 +3396,16 @@ export class SessionManager {
     status: StructuredTerminalStatus,
     failure?: ProviderFailure,
     replay = false,
+    assistantText?: string,
   ): void {
     const session = replay ? undefined : this.structuredRow(sessionId);
     if (!session) return;
     const at = nowIso();
+    const capture = this.heartbeatTurns.get(sessionId);
+    if (capture && (!capture.selected || capture.selected === turnId)) {
+      capture.turns.set(turnId, { status: status === 'completed' ? 'completed' : 'failed', at,
+        text: assistantText || capture.turns.get(turnId)?.text });
+    }
     this.structuredMonitor(sessionId).turnTerminal(turnId, status, failure, at);
     // Only a completed turn is provider-confirmed output; a Stop or failure is not a response.
     if (status === 'completed') this.updateBoundSessionFields(sessionId, { lastResponseAt: at, updatedAt: at });
@@ -3294,16 +3491,23 @@ export class SessionManager {
     return await this.refreshStructuredSessionState(session, options);
   }
 
-  private appendEvent(session: BoundSession, event: SessionEventLogEntry): AppendedSessionEvent | undefined {
+  private appendEvent(session: BoundSession, event: SessionEventLogEntry, synthetic = false): AppendedSessionEvent | undefined {
+    const humanInput = event.type === 'user-input' && !synthetic;
+    if (humanInput) this.db.meta.set(heartbeatOwnerActivityKey(session.id), String(Date.now()));
     if (!session.eventLogPath) return undefined;
     const offset = fs.existsSync(session.eventLogPath) ? fs.statSync(session.eventLogPath).size : 0;
     const messageId = liveMessageId(session.id, offset);
+    if (synthetic) this.db.meta.set(syntheticInputKey(messageId), 'true');
+    else if (humanInput) this.db.sqlite.prepare('delete from meta where key=?').run(syntheticInputKey(messageId));
     fs.appendFileSync(session.eventLogPath, `${JSON.stringify(event)}\n`);
     if (event.type === 'user-input') {
       this.db.boundSessions.markHumanReplied(session.id, event.timestamp);
-      const assignment = this.assignmentForSession(session);
-      if (assignment) setPeerWakePaused(this.db, assignment.id, false);
-      this.db.meta.set(`human-input:${session.id}`, JSON.stringify({ id: messageId, text: event.text, timestamp: event.timestamp }));
+      if (!synthetic) {
+        const assignment = this.assignmentForSession(session);
+        if (assignment) setPeerWakePaused(this.db, assignment.id, false);
+        this.db.sqlite.prepare('delete from meta where key=?').run(heartbeatStopKey(session.id));
+        this.db.meta.set(`human-input:${session.id}`, JSON.stringify({ id: messageId, text: event.text, timestamp: event.timestamp }));
+      }
       this.eventBus.emit({
         type: 'session.user-input',
         sessionId: session.id,

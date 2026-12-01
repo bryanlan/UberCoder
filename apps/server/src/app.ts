@@ -25,6 +25,8 @@ import { registerConversationRoutes } from './routes/conversations.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerSearchRoutes } from './routes/search.js';
+import { HeartbeatCheckers } from './heartbeats/checker.js';
+import { registerHeartbeatRoutes } from './routes/heartbeats.js';
 import { registerPersonMessageRoutes } from './routes/person-message.js';
 import { registerSessionRoutes } from './routes/sessions.js';
 import { registerModelProfileRoutes } from './routes/model-profiles.js';
@@ -152,7 +154,20 @@ export async function buildApp(options: AppOptions = {}) {
     cwd => Object.entries(config.projects).filter(([, project]) => project.active)
       .map(([slug, project]) => ({ slug, directory: path.resolve(project.path ?? path.join(config.projectsRoot, slug)) }))
       .sort((a,b) => b.directory.length - a.directory.length).find(project => cwd === project.directory || cwd.startsWith(project.directory + path.sep))?.slug, () => Object.keys(config.projects));
-  const coordination = new CoordinationService(db, config.coordination, config.coordination.enabled ? wakeAssignments : undefined, grants);
+  const coordination = new CoordinationService(db, config.coordination, config.coordination.enabled ? wakeAssignments : undefined, grants, sessions.heartbeats);
+  coordination.closeInterruptedHeartbeatPeers();
+  const heartbeatCheckers = new HeartbeatCheckers(sessions, coordination, {
+    command: ['python3', fileURLToPath(new URL('../../../scripts/heartbeat-checker.py', import.meta.url))],
+    router: process.env.AGENT_CONSOLE_WO_PATH ?? config.modelRouting.woPath,
+    url: () => {
+      const address = app.server.address();
+      if (!address || typeof address === 'string') return undefined;
+      if (address.address === '0.0.0.0' || address.address === '127.0.0.1') return `http://127.0.0.1:${address.port}`;
+      if (address.address === '::' || address.address === '::1') return `http://[::1]:${address.port}`;
+      return undefined;
+    },
+  });
+  sessions.setHeartbeatChecker(heartbeatCheckers);
   if (config.coordination.enabled) {
     sessions.setConversationRegistrar(async (input) => registerConsoleConversation(coordination, config.runtimeDir, input));
   }
@@ -195,7 +210,9 @@ export async function buildApp(options: AppOptions = {}) {
 
   const instanceId = randomUUID();
   if (config.coordination.enabled) app.addHook('onResponse', async (request, reply) => {
-    recordHttpTelemetry(config.runtimeDir, request, reply);
+    if (!/^\/api\/(?:local\/(?:heartbeats|heartbeat-runs|person-message)|heartbeats)(?:[/?]|$)/.test(request.url)) {
+      recordHttpTelemetry(config.runtimeDir, request, reply);
+    }
   });
   app.get('/api/health', async (_request, reply) => {
     // Public readiness only: a settings change may move the server to a new
@@ -214,6 +231,7 @@ export async function buildApp(options: AppOptions = {}) {
     { modelProfiles, startDefault: config.modelRouting.startDefault });
   await registerSessionRoutes(app, authService, db, projectService, sessions, images);
   registerPersonMessageRoutes(app, config.runtimeDir, sessions, projectService, providerRegistry, liveOutputReader, db);
+  registerHeartbeatRoutes(app, config.runtimeDir, sessions, authService, heartbeatCheckers);
   await registerModelProfileRoutes(app, authService, modelProfiles);
   registerImageRoutes(app, authService, sessions, images);
   await registerEventRoutes(app, authService, eventBus);
@@ -269,8 +287,8 @@ export async function buildApp(options: AppOptions = {}) {
     wakeAssignments();
     void observeAsync('coordination.alerts', () => wakeAlerts.check(), observe)
       .catch(error => app.log.warn({ err: error }, 'Wake alert check failed; delivery guards remain unchanged.'));
-  }, 15_000) : undefined;
-  coordinationTimer?.unref();
+  }, 15_000) : setInterval(wakeAssignments, 15_000);
+  coordinationTimer.unref();
   const wikiBackupTimer = setInterval(() => { wiki.backup().catch((error) => app.log.warn({ err: error }, 'Wiki backup failed.')); }, 60 * 60 * 1000);
   wikiBackupTimer.unref();
   await indexing.loadProjectMetadata();
@@ -296,11 +314,12 @@ export async function buildApp(options: AppOptions = {}) {
   });
 
   app.addHook('onClose', async () => {
+    clearInterval(coordinationTimer);
+    await heartbeatCheckers.close();
     await agentLaunches.stop();
     await workers.stop();
     await titles?.stop();
     stopTelemetry?.();
-    if (coordinationTimer) clearInterval(coordinationTimer);
     await wakeAlerts.stop();
     clearInterval(wikiBackupTimer);
     await coordinationSocket?.close();

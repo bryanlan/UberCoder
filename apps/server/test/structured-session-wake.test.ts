@@ -11,7 +11,7 @@ import { NotSentError, PreviousTurnActiveError } from '../src/providers/transpor
 import { eventLogLines, settle, structuredSessionFixture, type StructuredSessionFixture } from './helpers/structured-session-fixture.js';
 
 const open: StructuredSessionFixture[] = [];
-afterEach(async () => { vi.useRealTimers(); for (const f of open.splice(0)) await f.cleanup(); });
+afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); for (const f of open.splice(0)) await f.cleanup(); });
 
 /** A bound structured session whose thread is registered as a coordination recipient. */
 async function wakeFixture(options: Parameters<typeof structuredSessionFixture>[0] = {}) {
@@ -184,6 +184,7 @@ describe('Scheduled same-session wake', () => {
 
   async function scheduledFixture(awaiting?: string, options: Parameters<typeof wakeFixture>[0] = {}) {
     vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const w = await wakeFixture(options);
     const rpc = (input: object = {}) => dispatchCoordination(w.service, {
       ...input, action: 'self_wake', assignmentId: w.recipient, token: w.token,
@@ -222,8 +223,10 @@ describe('Scheduled same-session wake', () => {
     w.setTime(5_400_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([notice]);
+    expect(await w.rpc()).toMatchObject({ schedule: { reason: 'turn_busy' } });
     w.f.thread(w.native).completeTurn();
     await settle();
+    w.setTime(5_415_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([notice, notice]);
     expect(await w.rpc()).toMatchObject({ schedule: { nextWakeAt: new Date(w.start + 7_200_000).toISOString() } });
@@ -247,7 +250,9 @@ describe('Scheduled same-session wake', () => {
     w.setTime(1_800_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([]);
+    expect(await w.rpc()).toMatchObject({ schedule: { reason: 'waiting_for_input' } });
     w.service.update(w.recipient, { continuation: 'unattended' });
+    w.setTime(1_815_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([notice]);
   });
@@ -282,9 +287,10 @@ describe('Scheduled same-session wake', () => {
     w.send();
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([PEER_WAKE_PROMPT]);
-    expect(await w.rpc()).toMatchObject({ schedule: { nextWakeAt: new Date(w.start + 1_800_000).toISOString() } });
+    expect(await w.rpc()).toMatchObject({ schedule: { reason: 'turn_busy', nextWakeAt: new Date(w.start + 1_815_000).toISOString() } });
     w.f.thread(w.native).completeTurn();
     await settle();
+    w.setTime(1_815_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([PEER_WAKE_PROMPT, notice]);
   });
@@ -327,21 +333,44 @@ describe('Scheduled same-session wake', () => {
     w.setTime(1_800_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([]);
+    expect(await w.rpc()).toMatchObject({ schedule: { reason: 'launch_authority_expired' } });
     authorized = true;
+    w.setTime(3_600_000);
     await w.f.manager.wakePendingAssignments();
     expect(w.turnTexts()).toEqual([notice]);
   });
 
-  it('leaves inconclusive delivery blocked after a backend restart', async () => {
+  it('records uncertain delivery and advances to the next slot without replay', async () => {
     const w = await scheduledFixture();
     w.f.thread(w.native).failNextSend = new Error('socket reset');
     w.setTime(1_800_000);
     await w.f.manager.wakePendingAssignments();
-    expect(await w.rpc()).toMatchObject({ schedule: { state: 'blocked', reason: 'socket reset' } });
-    const next = await w.f.restartBackend();
-    w.setTime(3_600_000);
-    await next.manager.wakePendingAssignments();
-    expect(next.plugin.instances).toHaveLength(0);
+    expect(await w.rpc()).toMatchObject({ schedule: { state: 'scheduled', reason: 'submission_failed' } });
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual([notice]);
+  });
+
+  it('slides a seven-minute cooldown on real owner inputs and preserves the continuation latch', async () => {
+    const w = await scheduledFixture();
+    const thread = w.f.thread(w.native);
+    w.setTime(1_700_000);
+    await w.f.manager.sendInput(w.session.id, 'first real message');
+    thread.completeTurn();
+    await settle();
+    w.setTime(1_800_000);
+    await w.f.manager.wakePendingAssignments();
+    expect(await w.rpc()).toMatchObject({ schedule: { reason: 'owner_active' } });
+    w.setTime(1_950_000);
+    await w.f.manager.sendInput(w.session.id, 'second real message');
+    thread.completeTurn();
+    await settle();
+    w.setTime(2_120_000);
+    await w.f.manager.wakePendingAssignments();
+    expect(await w.rpc()).toMatchObject({ schedule: { reason: 'owner_active' } });
+    w.setTime(2_370_000);
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual(['first real message', 'second real message', notice]);
+    expect(continuationControl(w.f.db, w.recipient).continuation).toBe('waiting_for_input');
   });
 
   it('classifies only the exact scheduled prompt as a coordination transcript row', async () => {

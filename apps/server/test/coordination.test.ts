@@ -982,7 +982,7 @@ describe('assignment coordination', () => {
     expect(service.poll(successor.id).messages).toHaveLength(1);
   });
 
-  it('sets, reads and cancels a self-wake through the CLI and MCP for the calling thread', async () => {
+  it('manages own reminders and checker heartbeats through the CLI and MCP for the calling thread', async () => {
     const { root, checkout, db, service, register } = fixture();
     const other = register();
     const ipc = await startCoordinationSocket(service, root); cleanups.push(() => ipc.close());
@@ -994,7 +994,8 @@ describe('assignment coordination', () => {
     const now = new Date().toISOString();
     db.boundSessions.upsert({ id: sessionId, projectSlug: 'demo', provider: 'codex', conversationRef: nativeSessionId,
       status: 'bound', shouldRestore: true, startedAt: now, updatedAt: now });
-    const schedule = { intervalSeconds: 1800, objective: 'Verify the assignment is complete.' };
+    const schedule = { intervalSeconds: 1800, objective: 'Verify the assignment is complete.',
+      endsAt: new Date(Date.now() + 3600_000).toISOString() };
 
     const cli = await runHelper(root, checkout, ['self_wake'], { schedule });
     expect(cli.code, cli.stderr).toBe(0);
@@ -1020,6 +1021,16 @@ describe('assignment coordination', () => {
     expect(await mcp({})).toEqual(JSON.parse(cli.stdout));
     expect(await mcp({ schedule: null })).toEqual({ schedule: null });
     expect(service.selfWake(assignmentId)).toEqual({ schedule: null });
+    const checker = await runHelper(root, checkout, ['heartbeat'], { heartbeat: {
+      operation: 'create', intervalSeconds: 300, role: 'Reviewer', prompt: 'Check the next result.',
+    } });
+    expect(checker.code, checker.stderr).toBe(0);
+    const { heartbeat } = JSON.parse(checker.stdout);
+    expect(heartbeat).toMatchObject({ sessionId, assignmentId, kind: 'checker', voice: 'agent', state: 'scheduled' });
+    expect(await mcp({ action: 'heartbeat', heartbeat: { operation: 'list' } })).toMatchObject({
+      heartbeats: expect.arrayContaining([heartbeat]),
+    });
+    expect(await mcp({ action: 'heartbeat', heartbeat: { operation: 'stop', id: heartbeat.id } })).toEqual({ stopped: true });
   });
 
   it('removes enforcement actions from RPC and MCP discovery', async () => {
@@ -1033,7 +1044,7 @@ describe('assignment coordination', () => {
     const result = await runHelper(root, checkout, ['mcp'], { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     expect(result.code, result.stderr).toBe(0);
     const tool = JSON.parse(result.stdout).result.tools[0];
-    expect(tool.inputSchema.properties.action.enum).toEqual(['status', 'history', 'update', 'send', 'ack', 'finish', 'handoff', 'mail', 'broadcast', 'broadcasts', 'subscribe', 'tasks', 'dispatch', 'self_wake']);
+    expect(tool.inputSchema.properties.action.enum).toEqual(['status', 'history', 'update', 'send', 'ack', 'finish', 'handoff', 'mail', 'broadcast', 'broadcasts', 'subscribe', 'tasks', 'dispatch', 'self_wake', 'heartbeat']);
     expect(tool.inputSchema.properties.offset).toEqual({ type: 'integer', minimum: 0 });
     expect(tool.inputSchema.properties).not.toHaveProperty('paths');
     expect(tool.inputSchema.properties).not.toHaveProperty('notifySupervisor');

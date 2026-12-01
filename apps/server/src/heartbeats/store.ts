@@ -1,0 +1,229 @@
+import { randomUUID } from 'node:crypto';
+import type { AppDatabase } from '../db/database.js';
+
+export type HeartbeatKind = 'own' | 'checker' | 'static';
+export type HeartbeatVoice = 'agent' | 'owner';
+type State = 'scheduled' | 'running' | 'ended' | 'failed';
+
+export interface HeartbeatInput {
+  kind: HeartbeatKind;
+  sessionId: string;
+  assignmentId: string | null;
+  creator: string;
+  voice: HeartbeatVoice;
+  intervalSeconds: number;
+  endsAt?: number | null;
+  endOnFinish?: boolean;
+  maxRounds?: number;
+  role?: string;
+  prompt: string;
+  skipNoActivity?: boolean;
+}
+
+export interface Heartbeat extends Omit<Required<HeartbeatInput>, 'endOnFinish' | 'maxRounds' | 'role' | 'skipNoActivity'> {
+  id: string;
+  endOnFinish: 0 | 1;
+  maxRounds: number | null;
+  role: string | null;
+  skipNoActivity: 0 | 1;
+  anchorAt: number;
+  nextFireAt: number;
+  state: State;
+  lastFireAt: number | null;
+  lastDeliveredAt: number | null;
+  lastFinishedAt: number | null;
+  lastOutcome: string | null;
+  lastSkipReason: string | null;
+  runId: string | null;
+}
+
+export interface HeartbeatRun extends Heartbeat { state: 'running'; runId: string }
+
+const fields = `id,kind,target_session_id as sessionId,target_assignment_id as assignmentId,creator,voice,
+  interval_s as intervalSeconds,anchor_at as anchorAt,next_fire_at as nextFireAt,ends_at as endsAt,
+  end_on_finish as endOnFinish,max_rounds as maxRounds,role,prompt,skip_no_activity as skipNoActivity,
+  state,last_fire_at as lastFireAt,last_delivered_at as lastDeliveredAt,last_finished_at as lastFinishedAt,last_outcome as lastOutcome,last_skip_reason as lastSkipReason,run_id as runId`;
+
+export function nextSlot(anchor: number, intervalSeconds: number, now: number, random: () => number): { anchor: number; at: number } {
+  const interval = intervalSeconds * 1000;
+  // Keep the schedule's phase. After a delay, jump directly to the first slot
+  // whose full jitter window is ahead of now.
+  const next = anchor + Math.max(1, Math.floor((now - anchor + interval * 0.15) / interval) + 1) * interval;
+  return { anchor: next, at: next + Math.round((random() * 0.3 - 0.15) * interval) };
+}
+
+export class HeartbeatStore {
+  onEnd?: (id: string) => void;
+
+  constructor(private readonly db: AppDatabase, private readonly clock = Date.now, private readonly random = Math.random) {}
+
+  get(id: string): Heartbeat | undefined {
+    return this.db.sqlite.prepare(`select ${fields} from heartbeats where id=?`).get(id) as Heartbeat | undefined;
+  }
+
+  own(assignmentId: string): Heartbeat | undefined {
+    return this.db.sqlite.prepare(`select ${fields} from heartbeats
+      where kind='own' and target_assignment_id=? and state!='ended' order by rowid desc limit 1`).get(assignmentId) as Heartbeat | undefined;
+  }
+
+  listAgent(assignmentId: string, offset: number): Heartbeat[] {
+    return this.db.sqlite.prepare(`select ${fields} from heartbeats where voice='agent'
+      and (creator=? or target_assignment_id=?) order by rowid desc limit 21 offset ?`)
+      .all(assignmentId, assignmentId, offset) as Heartbeat[];
+  }
+
+  listOperator(sessionId: string | undefined, offset: number): Heartbeat[] {
+    return this.db.sqlite.prepare(`select ${fields} from heartbeats where (? is null or target_session_id=?)
+      order by rowid desc limit 51 offset ?`).all(sessionId ?? null, sessionId ?? null, offset) as Heartbeat[];
+  }
+
+  events(id: string, after: number) {
+    const events = this.db.sqlite.prepare(`select seq, run_id as runId, at, kind, detail from heartbeat_events
+      where heartbeat_id=? and seq>? order by seq limit 101`).all(id, after) as Array<{
+        seq: number; runId: string | null; at: number; kind: string; detail: string;
+      }>;
+    return { events: events.slice(0, 100).map(event => ({ ...event, detail: JSON.parse(event.detail) as unknown })),
+      nextAfter: events.length > 100 ? events[99]!.seq : null };
+  }
+
+  create(input: HeartbeatInput): Heartbeat {
+    const now = this.clock();
+    if (input.endsAt != null && (!Number.isFinite(input.endsAt) || input.endsAt <= now)) throw new Error('endsAt must be in the future.');
+    const id = randomUUID(), first = nextSlot(now, input.intervalSeconds, now, this.random);
+    this.db.sqlite.prepare(`insert into heartbeats(id,kind,target_session_id,target_assignment_id,creator,voice,interval_s,
+      anchor_at,next_fire_at,ends_at,end_on_finish,max_rounds,role,prompt,skip_no_activity,state)
+      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled')`).run(id, input.kind, input.sessionId, input.assignmentId,
+      input.creator, input.voice, input.intervalSeconds, first.anchor, first.at, input.endsAt ?? null,
+      Number(input.endOnFinish ?? input.kind !== 'static'), input.maxRounds ?? null, input.role ?? null, input.prompt,
+      Number(input.skipNoActivity ?? false));
+    return this.get(id)!;
+  }
+
+  hasRunningChecker(sessionId: string): boolean {
+    return Boolean(this.db.sqlite.prepare("select 1 from heartbeats where target_session_id=? and kind='checker' and state='running'").get(sessionId));
+  }
+
+  due(): Heartbeat[] {
+    const now = this.clock();
+    return this.db.sqlite.prepare(`select ${fields} from heartbeats
+      where (state='scheduled' and next_fire_at<=?) or (state!='ended' and ends_at<=?)
+      order by next_fire_at`).all(now, now) as Heartbeat[];
+  }
+
+  event(row: Pick<Heartbeat, 'id' | 'runId'>, kind: string, detail: object): void {
+    this.db.sqlite.prepare('insert into heartbeat_events(heartbeat_id,run_id,at,kind,detail) values (?,?,?,?,?)')
+      .run(row.id, row.runId, this.clock(), kind, JSON.stringify(detail));
+  }
+
+  skip(row: Heartbeat, reason: string, retryAt?: number): void {
+    this.db.sqlite.transaction(() => {
+      const next = retryAt === undefined ? nextSlot(row.anchorAt, row.intervalSeconds, this.clock(), this.random)
+        : { anchor: row.anchorAt, at: retryAt };
+      const result = this.db.sqlite.prepare(`update heartbeats set anchor_at=?,next_fire_at=?,last_skip_reason=?
+        where id=? and state='scheduled' and next_fire_at=?`).run(next.anchor, next.at, reason, row.id, row.nextFireAt);
+      if (result.changes) this.event(row, 'skipped', { reason });
+    }).immediate();
+  }
+
+  start(row: Heartbeat): HeartbeatRun | undefined {
+    return this.db.sqlite.transaction(() => {
+      const now = this.clock(), runId = randomUUID();
+      const next = nextSlot(row.anchorAt, row.intervalSeconds, now, this.random);
+      const result = this.db.sqlite.prepare(`update heartbeats set state='running',run_id=?,last_fire_at=?,
+        anchor_at=?,next_fire_at=?,last_skip_reason=null where id=? and state='scheduled' and next_fire_at=? and (ends_at is null or ends_at>?)`)
+        .run(runId, now, next.anchor, next.at, row.id, row.nextFireAt, now);
+      if (!result.changes) return;
+      const run: HeartbeatRun = { ...row, state: 'running', runId, lastFireAt: now };
+      this.event(run, 'fired', {});
+      return run;
+    }).immediate();
+  }
+
+  deferRun(run: HeartbeatRun, reason: string, retryAt?: number): void {
+    this.db.sqlite.transaction(() => {
+      const result = this.db.sqlite.prepare(`update heartbeats set state='scheduled',run_id=null,last_skip_reason=?,
+        anchor_at=coalesce(?,anchor_at),next_fire_at=coalesce(?,next_fire_at) where id=? and state='running' and run_id=?`)
+        .run(reason, retryAt === undefined ? null : run.anchorAt, retryAt ?? null, run.id, run.runId);
+      if (result.changes) this.event(run, 'skipped', { reason });
+    }).immediate();
+  }
+
+  running(run: HeartbeatRun): boolean {
+    return this.get(run.id)?.runId === run.runId;
+  }
+
+  delivered(run: HeartbeatRun, detail: object = {}): void {
+    this.db.sqlite.transaction(() => {
+      const saved = this.db.sqlite.prepare("update heartbeats set last_delivered_at=? where id=? and state='running' and run_id=?")
+        .run(this.clock(), run.id, run.runId);
+      if (saved.changes) this.event(run, 'delivered', detail);
+    }).immediate();
+  }
+
+  recordRunSkip(run: HeartbeatRun, reason: string): void {
+    this.db.sqlite.transaction(() => {
+      const saved = this.db.sqlite.prepare("update heartbeats set last_skip_reason=? where id=? and state='running' and run_id=?")
+        .run(reason, run.id, run.runId);
+      if (saved.changes) this.event(run, 'skipped', { reason });
+    }).immediate();
+  }
+
+  settle(run: HeartbeatRun, outcome: string, failure?: string): void {
+    this.db.sqlite.transaction(() => {
+      const saved = this.db.sqlite.prepare(`update heartbeats set state='scheduled',run_id=null,last_outcome=?,last_finished_at=?
+        where id=? and state='running' and run_id=?`).run(outcome, this.clock(), run.id, run.runId);
+      if (saved.changes && failure) this.event(run, 'failed', { reason: failure });
+    }).immediate();
+  }
+
+  finishVerdict(run: HeartbeatRun, line: string, endHeartbeat: boolean): void {
+    this.db.sqlite.transaction(() => {
+      const outcome = endHeartbeat ? 'checker_verdict' : 'verdict';
+      const saved = this.db.sqlite.prepare(`update heartbeats set state=?,run_id=null,last_outcome=?,last_finished_at=?
+        where id=? and state='running' and run_id=?`)
+        .run(endHeartbeat ? 'ended' : 'scheduled', outcome, this.clock(), run.id, run.runId);
+      if (!saved.changes) return;
+      this.event(run, 'verdict', { line, endHeartbeat });
+      if (endHeartbeat) this.event(run, 'ended', { by: 'checker', reason: outcome });
+    }).immediate();
+  }
+
+  end(id: string, by: string, reason: string): boolean {
+    const ended = this.db.sqlite.transaction(() => {
+      const row = this.get(id);
+      if (!row || row.state === 'ended') return false;
+      this.db.sqlite.prepare("update heartbeats set state='ended',run_id=null,last_outcome=? where id=?").run(reason, id);
+      this.event(row, 'ended', { by, reason });
+      return true;
+    }).immediate();
+    if (ended) queueMicrotask(() => { if (this.onEnd && this.get(id)?.state === 'ended') this.onEnd(id); });
+    return ended;
+  }
+
+  endForAssignment(assignmentId: string, reason: 'assignment_finished' | 'task_done'): void {
+    const rows = this.db.sqlite.prepare(`select id from heartbeats where target_assignment_id=? and end_on_finish=1
+      and state!='ended' and (?='assignment_finished' or kind='own')`).all(assignmentId, reason) as Array<{ id: string }>;
+    for (const row of rows) this.end(row.id, 'console', reason);
+  }
+
+  reconcile(): void {
+    this.db.sqlite.transaction(() => {
+      const now = this.clock();
+      const rows = this.db.sqlite.prepare(`select ${fields} from heartbeats where state='running'`).all() as Heartbeat[];
+      for (const row of rows) {
+        this.event(row, 'failed', { reason: 'restart' });
+        const next = row.nextFireAt > now ? { anchor: row.anchorAt, at: row.nextFireAt }
+          : nextSlot(row.anchorAt, row.intervalSeconds, now, this.random);
+        this.db.sqlite.prepare(`update heartbeats set state='scheduled',run_id=null,last_outcome='restart',
+          anchor_at=?,next_fire_at=? where id=?`).run(next.anchor, next.at, row.id);
+      }
+    }).immediate();
+  }
+}
+
+export function heartbeatView(row: Heartbeat) {
+  const { anchorAt, runId, lastDeliveredAt, lastFinishedAt, ...view } = row;
+  return { ...view, nextFireAt: new Date(row.nextFireAt).toISOString(), endsAt: row.endsAt && new Date(row.endsAt).toISOString(),
+    lastFireAt: row.lastFireAt && new Date(row.lastFireAt).toISOString(),
+    endOnFinish: Boolean(row.endOnFinish), skipNoActivity: Boolean(row.skipNoActivity) };
+}

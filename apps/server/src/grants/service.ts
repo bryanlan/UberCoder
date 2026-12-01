@@ -1,3 +1,4 @@
+import { syntheticInputKey } from '../heartbeats/input.js';
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import type { AgentGrant, AgentGrantDefinition, AgentGrantsSnapshot, AgentGrantUse, AgentLaunchContext, BoundSession, RecordedUserInput, ProviderId } from '@agent-console/shared';
@@ -142,7 +143,10 @@ export class GrantService {
         let offset = start;
         for (const line of bytes.toString('utf8').split('\n')) {
           try { const event = JSON.parse(line) as { type: string; text: string; timestamp: string };
-            if (event.type === 'user-input') this.db.meta.set(`human-input:${session.id}`, JSON.stringify({ id: `live:${session.id}:${offset}`, text: event.text, timestamp: event.timestamp }));
+            const id = `live:${session.id}:${offset}`;
+            if (event.type === 'user-input' && !this.db.meta.get(syntheticInputKey(id))) {
+              this.db.meta.set(`human-input:${session.id}`, JSON.stringify({ id, text: event.text, timestamp: event.timestamp }));
+            }
           } catch { /* A partial first/last row is not input provenance. */ }
           offset += Buffer.byteLength(line) + 1;
         }
@@ -164,7 +168,7 @@ export class GrantService {
   async record(assignmentId: string, raw: unknown, humanMessageId: string): Promise<AgentGrant> {
     const definition = this.definition(assignmentId, raw);
     const match = /^live:([^:]+):(\d+)$/.exec(humanMessageId);
-    if (!match) throw new Error('Use the Console-recorded human message ID from agent_grants list.');
+    if (!match || this.db.meta.get(syntheticInputKey(humanMessageId))) throw new Error('Use the Console-recorded human message ID from agent_grants list.');
     const own = this.sessionFor(assignmentId), source = this.db.boundSessions.getById(match[1]!);
     if (!own || !source || source.provider !== own.provider || source.conversationRef !== own.conversationRef || !source.eventLogPath)
       throw new Error('The grant must reference human input in this agent conversation.');

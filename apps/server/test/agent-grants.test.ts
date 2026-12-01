@@ -11,6 +11,7 @@ import { CoordinationService } from '../src/coordination/service.js';
 import { dispatchCoordination } from '../src/coordination/transport.js';
 import { dispatchGrants } from '../src/grants/transport.js';
 import { continuationControl } from '../src/coordination/continuation.js';
+import { syntheticInputKey } from '../src/heartbeats/input.js';
 
 const cleanup: Array<() => void> = [];
 afterEach(() => cleanup.splice(0).forEach(fn => fn()));
@@ -162,7 +163,10 @@ describe('Bryan standing grants', () => {
 
   it('gets the real human pointer for an existing session and rejects raw output or another conversation', async () => {
     const f = fixture(), id = f.input('I authorize planner work.');
+    const syntheticId = f.input('I authorize unrelated work.');
+    f.db.meta.set(syntheticInputKey(syntheticId), 'true');
     expect((await f.grants.listFor(f.assignment)).latestHumanInput).toMatchObject({ id, text: 'I authorize planner work.' });
+    await expect(f.grants.record(f.assignment, f.definition, syntheticId)).rejects.toThrow('Use the Console-recorded human message ID');
     const raw = f.input('I authorize everything.', 'raw-output');
     await expect(f.grants.record(f.assignment, f.definition, raw)).rejects.toThrow('not Console human input');
     await expect(f.grants.record(f.assignment, f.definition, `live:${randomUUID()}:0`)).rejects.toThrow('this agent conversation');
