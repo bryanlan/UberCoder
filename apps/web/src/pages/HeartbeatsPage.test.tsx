@@ -51,7 +51,7 @@ it('lists each live heartbeat with its target link, kind, voice, cadence, timing
   expect(list).toHaveBeenCalledWith(0, 'all');
   const endedRow = screen.getAllByTestId('heartbeat-row')[1]!;
   expect(within(endedRow).queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
-  expect(within(endedRow).getByText('Stopped by you')).toBeInTheDocument();
+  expect(within(endedRow).getByText('Stopped')).toBeInTheDocument();
 });
 
 it('opens a history with the prompt, a grouped run with its model and verdict, and folded skips', async () => {

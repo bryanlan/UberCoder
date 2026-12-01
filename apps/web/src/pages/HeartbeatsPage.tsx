@@ -20,7 +20,7 @@ const stateLabels: Record<OperatorHeartbeat['state'], string> = { scheduled: 'Sc
 const modelLabels: Record<string, string> = { 'claude-opus-5-5': 'Opus 5.5', 'gemini-4-neon': 'Gemini 4 Neon' };
 const creatorLabel = (creator: string) => creator === 'operator' ? 'You' : creator.length > 12 ? `Agent ${creator.slice(0, 8)}` : creator;
 const reasonLabels: Record<string, string> = {
-  delivered: 'Delivered', verdict: 'Checker verdict', checker_verdict: 'Checker verdict, then ended', stopped: 'Stopped by you',
+  delivered: 'Delivered', verdict: 'Checker verdict', checker_verdict: 'Checker verdict, then ended', stopped: 'Stopped',
   ends_at: 'Reached its end time', assignment_finished: 'Work finished', task_done: 'Task done', restart: 'Interrupted by a Console restart',
   submission_failed: 'Message could not be submitted', no_new_activity: 'No new activity since the last check',
   checker_active: 'Another checker was running', checker_capacity: 'Checker slot busy', checker_unavailable: 'Checker unavailable',
@@ -210,7 +210,7 @@ function eventSummary(event: HeartbeatEvent): { label: string; body?: string } {
     case 'model': return { label: `Checker model: ${modelLabels[text(d.model)] ?? text(d.model)}${d.reason ? ` · ${humanReason(text(d.reason))}` : ''}` };
     case 'verdict': return { label: `Verdict: ${text(d.line)}${d.endHeartbeat ? ' · ended the heartbeat' : ''}` };
     case 'failed': return { label: `Failed — ${humanReason(text(d.reason))}` };
-    case 'ended': return { label: `Ended by ${d.by === 'operator' ? 'you' : text(d.by)} — ${humanReason(text(d.reason))}` };
+    case 'ended': return { label: `Ended by ${d.by === 'operator' ? 'you' : creatorLabel(text(d.by))} — ${humanReason(text(d.reason))}` };
     default: return { label: event.kind, body: Object.keys(d).length ? JSON.stringify(d) : undefined };
   }
 }
