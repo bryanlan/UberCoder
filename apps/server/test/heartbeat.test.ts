@@ -8,7 +8,8 @@ import { CoordinationService } from '../src/coordination/service.js';
 import { dispatchCoordination } from '../src/coordination/transport.js';
 import { HeartbeatCheckers } from '../src/heartbeats/checker.js';
 import { HeartbeatStore, nextSlot } from '../src/heartbeats/store.js';
-import { OWNER_COOLDOWN_MS, heartbeatOwnerActivityKey } from '../src/heartbeats/input.js';
+import { OWNER_COOLDOWN_MS, heartbeatOwnerActivityKey, syntheticInputKey } from '../src/heartbeats/input.js';
+import { continuationControl } from '../src/coordination/continuation.js';
 import { createHeartbeatSchema } from '../src/heartbeats/schema.js';
 import { registerHeartbeatRoutes } from '../src/routes/heartbeats.js';
 import { PEER_WAKE_PROMPT } from '../src/coordination/wake.js';
@@ -115,8 +116,12 @@ it('exposes private schedules and events only to the configured operator routes'
     makeDue(x.f, row.id);
     await x.f.manager.wakePendingAssignments();
     expect(x.f.thread(x.session.conversationRef).calls.find(call => call.method === 'sendTurn')?.args[0]).toMatchObject({ text: secret });
+    // The target sees the same state as typed input; the cooldown and grant authority stay untouched.
     expect(x.f.db.meta.get(heartbeatOwnerActivityKey(x.session.id))).toBeFalsy();
-    expect(x.f.db.meta.get(`human-input:${x.session.id}`)).toBeFalsy();
+    const recorded = JSON.parse(x.f.db.meta.get(`human-input:${x.session.id}`)!) as { id: string; text: string };
+    expect(recorded.text).toBe(secret);
+    expect(x.f.db.meta.get(syntheticInputKey(recorded.id))).toBe('true');
+    expect(continuationControl(x.f.db, x.target.id).continuation).toBe('waiting_for_input');
     for (const caller of [x.target, x.owner, x.stranger]) {
       const rpc = (action: string, heartbeat?: object) => dispatchCoordination(x.coordination, {
         action, assignmentId: caller.id, token: caller.token, ...(heartbeat ? { heartbeat } : {}),
@@ -215,5 +220,29 @@ it.each(['stopped', 'timeout'] as const)('cleans up a %s checker process group',
     await vi.waitFor(() => expect(x.checkers.busy()).toBe(false), { timeout: 3800 });
     expect(x.store.get(id)?.lastOutcome).toBe(ending);
     expect(x.store.events(id, 0).events.at(-1)?.kind).toBe(ending === 'stopped' ? 'ended' : 'failed');
+  } finally { await x.close(); }
+});
+
+it('keeps an own heartbeat after real owner input once the cooldown passes, but not after an explicit wait', async () => {
+  const x = await fixture();
+  try {
+    const id = x.coordination.selfWake(x.target.id, { intervalSeconds: 60, objective: 'Continue the fixture work.' }).schedule!.id;
+    const thread = x.f.thread(x.session.conversationRef);
+    await x.f.manager.sendInput(x.session.id, 'real owner message');
+    await vi.waitFor(() => expect(thread.activeTurnId).toBeTruthy(), { timeout: 3000 });
+    thread.completeTurn();
+    await settle();
+    expect(continuationControl(x.f.db, x.target.id).continuation).toBe('waiting_for_input');
+    x.f.db.meta.set(heartbeatOwnerActivityKey(x.session.id), String(Date.now() - OWNER_COOLDOWN_MS - 1));
+    makeDue(x.f, id);
+    await x.f.manager.wakePendingAssignments();
+    expect(x.store.events(id, 0).events.map(event => event.kind)).toContain('delivered');
+    await vi.waitFor(() => expect(thread.activeTurnId).toBeTruthy(), { timeout: 3000 });
+    thread.completeTurn();
+    await settle();
+    x.coordination.update(x.target.id, { continuation: 'waiting_for_input' });
+    makeDue(x.f, id);
+    await x.f.manager.wakePendingAssignments();
+    expect(x.store.events(id, 0).events.at(-1)).toMatchObject({ kind: 'skipped', detail: { reason: 'waiting_for_input' } });
   } finally { await x.close(); }
 });

@@ -807,9 +807,11 @@ export class SessionManager {
           try {
             await this.submitStructuredText(session, text, {
               synthetic: true,
+              ownerVoice: true,
               beforeSend: () => {
                 rejected = check();
                 if (rejected) throw new Error(rejected.reason);
+                this.mirrorOwnerInputState(session);
               },
               submitted: id => { turnId = id; },
             });
@@ -2888,7 +2890,7 @@ export class SessionManager {
   }
 
   private async submitStructuredText(session: BoundSession, text: string,
-    options?: { synthetic?: boolean; beforeSend?: () => void; submitted?: (turnId: string) => void }): Promise<SessionCommandResult> {
+    options?: { synthetic?: boolean; ownerVoice?: boolean; beforeSend?: () => void; submitted?: (turnId: string) => void }): Promise<SessionCommandResult> {
     await this.routeAutoBeforeTurn(session, text);
     const requestId = randomUUID();
     try {
@@ -2899,15 +2901,28 @@ export class SessionManager {
     } catch (error) {
       throw this.structuredInputError(error);
     }
-    return this.recordStructuredHumanInput(session, text, requestId, options?.synthetic);
+    return this.recordStructuredHumanInput(session, text, requestId, options?.synthetic, options?.ownerVoice);
+  }
+
+  /**
+   * Operator-voice input leaves the target the same visible state as typed input: continuation waits
+   * for input (own heartbeats keep running) and the latest human message advances. It still never
+   * starts the owner cooldown and never becomes grant authority (its synthetic marker stays).
+   */
+  private mirrorOwnerInputState(session: BoundSession): void {
+    const assignment = this.assignmentForSession(session);
+    if (!assignment) return;
+    const control = setContinuation(this.db, assignment.id, 'waiting_for_input');
+    this.db.meta.set(`heartbeat-owner-revision:${assignment.id}`, String(control.revision));
   }
 
   /** A message the person sent reached the provider: it is their activity, and the conversation log records it. */
-  private recordStructuredHumanInput(session: BoundSession, text: string, requestId: string, synthetic = false): SessionCommandResult {
+  private recordStructuredHumanInput(session: BoundSession, text: string, requestId: string, synthetic = false,
+    ownerVoice = false): SessionCommandResult {
     const inputAt = nowIso();
     this.recordTypedInput(session, requestId, text, inputAt, 'immediate');
     const updated = this.updateBoundSessionFields(session.id, { updatedAt: inputAt, lastActivityAt: inputAt });
-    const recordedUserInput = recordedUserInputFromEvent(this.appendEvent(updated, { type: 'user-input', text, timestamp: inputAt }, synthetic));
+    const recordedUserInput = recordedUserInputFromEvent(this.appendEvent(updated, { type: 'user-input', text, timestamp: inputAt }, synthetic, ownerVoice));
     return sessionCommandResult(updated, recordedUserInput);
   }
 
@@ -3491,7 +3506,7 @@ export class SessionManager {
     return await this.refreshStructuredSessionState(session, options);
   }
 
-  private appendEvent(session: BoundSession, event: SessionEventLogEntry, synthetic = false): AppendedSessionEvent | undefined {
+  private appendEvent(session: BoundSession, event: SessionEventLogEntry, synthetic = false, ownerVoice = false): AppendedSessionEvent | undefined {
     const humanInput = event.type === 'user-input' && !synthetic;
     if (humanInput) this.db.meta.set(heartbeatOwnerActivityKey(session.id), String(Date.now()));
     if (!session.eventLogPath) return undefined;
@@ -3506,6 +3521,8 @@ export class SessionManager {
         const assignment = this.assignmentForSession(session);
         if (assignment) setPeerWakePaused(this.db, assignment.id, false);
         this.db.sqlite.prepare('delete from meta where key=?').run(heartbeatStopKey(session.id));
+        this.db.meta.set(`human-input:${session.id}`, JSON.stringify({ id: messageId, text: event.text, timestamp: event.timestamp }));
+      } else if (ownerVoice) {
         this.db.meta.set(`human-input:${session.id}`, JSON.stringify({ id: messageId, text: event.text, timestamp: event.timestamp }));
       }
       this.eventBus.emit({

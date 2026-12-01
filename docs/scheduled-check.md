@@ -39,9 +39,11 @@ and prevents future delivery. A target turn that already started can finish.
 
 A static question goes through the same input journal as browser text inside
 the SessionManager. Owner-voice checker messages take that same path.
-The transcript and transport metadata are the same for identical text. Internally
-these messages neither extend the cooldown nor supply authority for creating a
-grant. The checker receives only its target turn's final assistant text and a
+The transcript and transport metadata are the same for identical text. They leave the
+target the same visible state as typed input: its continuation changes to
+`waiting_for_input` (own heartbeats keep running) and its latest human message
+advances. Internally these messages neither extend the cooldown nor supply
+authority for creating a grant; an attempt to record a grant from one is refused. The checker receives only its target turn's final assistant text and a
 scoped loopback credential for that exchange. Neither reaches its command line.
 The runner chooses Opus when the router reports healthy Claude quota and uses
 Gemini 4 Neon if Claude quota is unavailable, the router fails, or Opus returns
