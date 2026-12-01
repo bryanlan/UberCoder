@@ -26,7 +26,8 @@ Agents use `agent_coordination` through the `agent_console_coordination` MCP ser
 - `update`: announce or revise `description`, `checkout` and `summary`; mention intended files in the summary. `status` may be `active` or `waiting`. Independent `continuation` permission is `unattended` or `waiting_for_input`; `supervisorId` links a worker to its parent (null clears it), and `task` maintains the worker task record. Ordinary status updates never announce a handoff. The reply confirms the assignment without returning a repository snapshot.
 - `send`: exchange information with `recipientId` and `text`, with sender-chosen priority and validity. Only P1 requests a guarded response turn for an idle or automatically sleeping Console recipient. Direct messages reach any registered session, whichever repository either session is working in; repository enrollment controls activity views only. An optional `messageId` makes retries idempotent. The same receipt shape is returned on retries, derived from current message and recipient state.
 - `tasks`: read your assignment and worker board, with `offset` pagination. Each task has deliverable, doneWhen, evidencePath, working/blocked/done state, actionNeeded, owner, revision and last-moved time.
-- `self_wake`: inspect, set or cancel a recurring objective reminder for the calling assignment. See [scheduled self-wake](#scheduled-self-wake).
+- `self_wake` inspects, sets or cancels a recurring objective reminder for the calling assignment. See [scheduled self-wake](#scheduled-self-wake).
+- `heartbeat` creates, lists or stops recurring peer checkers. See [peer checker heartbeats](#peer-checker-heartbeats).
 - `dispatch`: an explicit task command to your assigned unattended worker. Pass recipientId, expectedTaskRevision (0 for a first record), optional task changes, and optional stable messageId. First dispatch requires deliverable, doneWhen and evidencePath. It requests one guarded activation without a restart, priority escalation, permission renewal or budget reset. Stop, approvals, pending decisions, external awaits, blocked/stalled recovery and resource limits still apply. Same-ID retries return the original receipt; an unchanged revision cannot be dispatched under another ID. Informational supervisor mail still uses send and normal priority rules.
 - `ack`: acknowledge delivered messages with `messageIds`; acknowledgement is receipt, not approval. Expired unsupplied IDs return `expiredUnread` and are never marked acknowledged. Unknown or wrong-recipient IDs still fail.
 - `handoff`: transfer active finish-bound grants and child supervision to an explicit unfinished `successorId`, then finish this assignment atomically. Include `summary`; see [Grant transfer](agent-grants.md#transfer-a-leads-assignment). It preserves inherited grant IDs, limits and worker waits, sends a P2 notice by default and starts no session. Ordinary finish still expires grants.
@@ -117,17 +118,13 @@ reminder can still start a turn to check it. The schedule controls the cadence o
 ordinary unattended continuation on that binding. Eligible peer wakes and
 supervised dispatch retain their normal behavior.
 
-Console checks due reminders every 15 seconds. Busy sessions and open provider
-requests, Stop, manual suspension, expired launch authority, resource limits,
-queued human input, explicit
-`waiting_for_input`, blocked tasks, and blocked or stalled continuation recovery
-retain their guards. Missed intervals coalesce into one reminder once the session is
-eligible again. A successful submission starts the next interval. A definite
-temporary refusal can be retried. An interrupted or uncertain delivery leaves the
-schedule in `submitting` or `blocked` for review and explicit replacement.
-The reminder is classified as coordination status. The objective goes to the
-provider as part of the scheduled turn, so use the same privacy boundaries as for
-other conversation inputs.
+Console checks due schedules every 15 seconds. A running turn or recent operator
+input defers delivery. A new operator input restarts the seven-minute cooldown.
+An explicit `waiting_for_input` decision, Stop, suspension, open requests,
+resource limits, queued input, provider failures and expired launch authority
+still take priority. A jittered schedule keeps its original cadence, coalesces
+missed intervals and records skipped attempts with their reason. A later slot can
+fire after a failed attempt. The reminder appears as coordination status.
 
 After an authorized Console adoption, build and activate the backend and
 `scripts/agent-coord.mjs` from the same revision using the [normal installation
@@ -151,8 +148,28 @@ Inspection returns the bound session ID, next due time, and last submitted time
 once available. Verify operational adoption by observing the conversation idle
 before the due time, a new turn in that same native conversation, the status
 `Started scheduled objective reminder.`, and an advanced next due time.
-Marking the task done or finishing the assignment removes the schedule. Manual
-cancellation removes future reminders and leaves a submitted turn to finish.
+Set `endsAt` to an ISO 8601 timestamp to retire the schedule at a specified time.
+Completing the task or finishing the assignment also ends it. Cancellation ends
+future reminders and leaves any submitted turn to finish.
+
+### Peer checker heartbeats
+
+With operator authorization, use `heartbeat` with `operation: "create"` to
+review your own Console conversation or that of a worker you supervise. The
+checker can wake an idle target with a P1 message, then reads the completed
+turn's final assistant text. Its wake follows the same turn, cooldown, Stop and
+resource guards as a self-wake. A checker supplies input for existing authorized
+work and carries no authority.
+
+```json
+{"action":"heartbeat","heartbeat":{"operation":"create","intervalSeconds":1800,"role":"progress reviewer","prompt":"Check the current deliverable against its acceptance criteria.","maxRounds":2}}
+```
+
+Add `targetAssignmentId` for a worker. `maxRounds` accepts one through four and
+defaults to two. `endsAt` and `skipNoActivity` are optional. It ends when the
+target assignment finishes by default. Use `{"operation":"list"}` to inspect
+schedules, and `{"operation":"stop","id":"…"}` to stop one you created. The
+checker can also end its schedule in its verdict.
 
 ### Cooperative priority trial
 

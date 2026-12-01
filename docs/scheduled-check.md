@@ -1,6 +1,58 @@
-# Scheduled progress check (operator reference)
+# Heartbeats and scheduled progress checks (operator reference)
 
 This operator reference belongs in the Console repository only. Keep it out of planner instructions, coordination descriptions, planner documents and wiki pages.
+
+## Server heartbeats
+
+The Console supports an operator-authenticated list and an operator-only
+loopback API. Creation of owner-voice checker and static schedules requires
+`Authorization: Bearer <key>` using the existing `person-message.key`.
+The server still refuses key files accessible to other users. It never generates
+a key. These schedules and their events are private to operator endpoints.
+
+| Method and route | Operation |
+| --- | --- |
+| `POST /api/local/heartbeats` | Create a checker or static question |
+| `GET /api/local/heartbeats` | List all schedules, with optional `sessionId` and `offset` |
+| `GET /api/local/heartbeats/:id/events` | Read attempts, skips, deliveries, replies, model choices and verdicts, with optional `after` sequence |
+| `DELETE /api/local/heartbeats/:id` | Stop any schedule |
+| `GET /api/heartbeats`, `GET /api/heartbeats/:id/events` | The same reads through authenticated Console browser access |
+
+Create a checker with `kind: "checker"`, `sessionId`, `intervalSeconds`,
+`role` and `prompt`. The choice of `voice: "owner"` is implicit. Optional
+fields are `endsAt`, `endOnFinish` (default true), `maxRounds` (one through four,
+default two) and `skipNoActivity` (default false). A static question uses
+`kind: "static"`, `sessionId`, `intervalSeconds`, required ISO 8601 `endsAt`
+and `prompt` beginning with `Bryan: `. Its `endOnFinish` default is false.
+Schedules can target bound conversations that have no coordination assignment.
+Intervals are seconds (60 through 604800). Schedule timestamps are ISO 8601.
+Event times are Unix milliseconds and pages return the next sequence as
+`nextAfter`.
+
+The tick runs every 15 seconds. Its seven-minute cooldown slides after operator
+input. It defers during real provider turns, pending requests, Stop or suspension,
+and low memory. Each skip has a reason and each slot uses ±15% jitter.
+An interrupted submission is recorded and the next eligible slot keeps the
+original schedule phase. Startup records orphaned checker runs as failed with
+`restart` and schedules the next slot. Stop closes the checker process group
+and prevents future delivery. A target turn that already started can finish.
+
+A static question goes through the same input journal as browser text inside
+the SessionManager. Owner-voice checker messages take that same path.
+The transcript and transport metadata are the same for identical text. Internally
+these messages neither extend the cooldown nor supply authority for creating a
+grant. The checker receives only its target turn's final assistant text and a
+scoped loopback credential for that exchange. Neither reaches its command line.
+The runner chooses Opus when the router reports healthy Claude quota and uses
+Gemini 4 Neon if Claude quota is unavailable, the router fails, or Opus returns
+a quota failure. The installed Neon adapter uses a bounded JSON exchange for
+the same operations. Opus uses the scoped two-tool host.
+
+The operator UI can use the authenticated reads above. The list and verdicts
+come from the Console database. No provider call is made by the scripted
+heartbeat tests.
+
+## Earlier external runner
 
 The private config selects one lead session and its coordination assignment, source paths, records directory and local Console URL. `config/lead-check.example.json` is the template. Handoffs edit only the private config's `lead_session` and `lead_assignment`. Credentials live separately in the Console runtime directory.
 
@@ -21,7 +73,7 @@ This is an auth and session-input change. The new routes are outside MCP, coordi
 - `POST /api/local/person-message/:sessionId/input` accepts only `{text}` beginning `Bryan: ` and delivers through `SessionManager.sendInput`.
 - `GET /api/local/person-message/:sessionId/messages` reads provider transcript messages merged with approved live input rows. It returns the last 100 user/assistant messages.
 
-Both require loopback plus a bearer key from `runtimeDir/person-message.key`, an owner-only regular file owned by the backend user. No key means the routes refuse access. Key generation is explicit: `python3 scripts/lead-check-runner.py --config PRIVATE_CONFIG --init-credential`. It creates a fresh key in place, never prints it, and refuses to overwrite a file. Cookies and CSRF are not used by these bearer-only routes. Existing browser auth is unchanged. No config schema or database schema changes are needed. The credential grants local message/read access to bound sessions; protect it as a runtime secret.
+Both require loopback plus a bearer key from `runtimeDir/person-message.key`, an owner-only regular file owned by the backend user. No key means the routes refuse access. Key generation is explicit: `python3 scripts/lead-check-runner.py --config PRIVATE_CONFIG --init-credential`. It creates a fresh key in place, never prints it, and refuses to overwrite a file. Cookies and CSRF are not used by these bearer-only routes. Existing browser auth is unchanged. The earlier external runner requires no additional config or database changes. The credential grants local message/read access to bound sessions; protect it as a runtime secret.
 
 ## Timer
 

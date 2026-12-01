@@ -746,6 +746,15 @@ running, after the cancellation and ownership checks. The transport reports whet
 before writing defers the attempt, a refusal that would fail again stops it with its reason, and an uncertain outcome is
 never replayed. These guards also apply to assignment continuation. The backend owns explicit unattended permission, supervisor relationships and silence/result signals in SQLite metadata; see [the coordination contract](agent-coordination.md#explicit-unattended-work). Turn lifecycle status, continuation permission and peer-message wake remain independent. Human Stop, cancellation and manual pause disable peer wake until an accepted human conversation turn; agent waiting updates do not. After handling its inbox, an unattended assignment continues authorized work in that same turn unless recovery is blocked or stalled. A waiting assignment returns to waiting. Inbox turns preserve pending human decisions and neither spend nor reset the continuation budget. Worker facts never grant permission or reset a spent continuation budget.
 
+The server wake tick also owns recurring self-reminders and peer checkers.
+SQLite retains each schedule and its delivery history. The tick coalesces missed
+slots, adds jitter without shifting the schedule's cadence, and records why a
+guard deferred an attempt. Heartbeats recheck the current binding, turn state,
+operator cooldown, Stop, provider and resource guards at delivery. The ordinary
+continuation permission and retry budget remain independent. Checker replies are
+correlated to the submitted transport turn and become available on its terminal
+event. See [the coordination contract](agent-coordination.md#scheduled-self-wake).
+
 A granted restart is an explicit one-turn action, independent of automatic recovery.
 It resolves either a session ID or a target assignment ID to the original binding,
 checks grant and pause guards, then resumes the native conversation with an opening
