@@ -117,13 +117,18 @@ def quota_failure(result):
 
 
 def output_object(text):
-    text = text.strip()
-    if text.startswith('```') and text.endswith('```'):
-        text = text.split('\n', 1)[-1][:-3].strip()
-    value = json.loads(text)
-    if not isinstance(value, dict):
-        raise ValueError('Expected one JSON object.')
-    return value
+    """Return the model's decision object, also when a sentence or a code fence surrounds it."""
+    decoder = json.JSONDecoder()
+    for start, char in enumerate(text):
+        if char != '{':
+            continue
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and ({'line', 'send_message'} & set(value)):
+            return value
+    raise ValueError('Expected one JSON object.')
 
 
 def verdict(value):

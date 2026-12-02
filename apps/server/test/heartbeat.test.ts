@@ -173,7 +173,7 @@ it.each(['agent', 'owner'] as const)('runs a %s checker in a throwaway structure
     });
     if (voice === 'agent') {
       expect(poll.messages).toEqual([expect.objectContaining({ senderId: id, priority: 'P1', channel: 'peer',
-        text: '[Heartbeat checker] what changed?' })]);
+        text: '[Heartbeat checker; answer in your reply, it cannot receive messages] what changed?' })]);
       x.coordination.acknowledge(x.target.id, [poll.messages[0]!.id]);
     } else expect(poll.messages).toEqual([]);
     thread.push({ type: 'item.completed', turnId, itemId: 'narration', kind: 'assistant', replay: false, assistantText: 'I am going to check.' });

@@ -43,6 +43,14 @@ class CheckerTest(unittest.TestCase):
             exchange.dispatch('send_message', {'text': 'too many'})
         self.assertEqual(exchange.history, [{'sent': 'progress?', 'reply': 'target final'}])
 
+    def test_decision_object_is_found_inside_fences_and_prose(self):
+        answer = '```json\n{"line": "on track", "end_heartbeat": true}\n```\n\nThe target {mostly} matches.'
+        self.assertEqual(runner.verdict(runner.output_object(answer)),
+                         {'kind': 'verdict', 'line': 'on track', 'end_heartbeat': True})
+        self.assertEqual(runner.output_object('Next: {"send_message": "status?"}'), {'send_message': 'status?'})
+        with self.assertRaises(ValueError):
+            runner.output_object('no decision {here}')
+
     def test_owner_prompt_asks_for_the_owner_style_without_a_name_label(self):
         config = {'role': 'reviewer', 'prompt': 'Check progress.'}
         owner = runner.checker_prompt(config, Mock(owner=True, limit=2))

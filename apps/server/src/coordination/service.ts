@@ -325,9 +325,10 @@ export class CoordinationService {
         values (?,'codex',?,?,'Heartbeat checker','finished',0,'',?,?)`)
         .run(run.id, `heartbeat:${run.id}`, digest(randomUUID()), now, now);
       this.db.meta.set(sendOnlyKey(run.id), 'true');
+      const body = `[Heartbeat checker; answer in your reply, it cannot receive messages] ${text}`;
       this.db.sqlite.prepare('insert into coordination_messages values(?,?,?,?,?,null,null)').run(messageId, run.id, recipient,
-        `[Heartbeat checker] ${text}`, now);
-      setMessagePolicy(this.db, messageId, run.id, recipient, `[Heartbeat checker] ${text}`, {
+        body, now);
+      setMessagePolicy(this.db, messageId, run.id, recipient, body, {
         origin: 'heartbeat', priority: 'P1', validFor,
         wakeReason: 'The scheduled review needs a response in this turn so the checker can finish its bounded review.',
       });
