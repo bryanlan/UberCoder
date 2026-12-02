@@ -5,7 +5,7 @@ import type { AppDatabase } from '../db/database.js';
 import type { SessionManager } from '../sessions/session-manager.js';
 import type { AuthService } from '../security/auth-service.js';
 import type { HeartbeatCheckers } from '../heartbeats/checker.js';
-import { heartbeatView, type Heartbeat } from '../heartbeats/store.js';
+import { heartbeatView, scheduleEndError, type Heartbeat } from '../heartbeats/store.js';
 import { ownerHeartbeatInput } from '../heartbeats/validation.js';
 import { isLoopback, localCredential } from './local-credential.js';
 
@@ -58,7 +58,8 @@ export function registerHeartbeatRoutes(app: FastifyInstance, runtimeDir: string
     }
     const assignmentId = sessions.heartbeatAssignmentId(session);
     const endsAt = input.data.endsAt ? Date.parse(input.data.endsAt) : null;
-    if (endsAt != null && endsAt <= Date.now()) return reply.code(400).send({ error: 'endsAt must be in the future.' });
+    const endError = scheduleEndError(endsAt, input.data.intervalSeconds, Date.now());
+    if (endError) return reply.code(400).send({ error: endError });
     const row = store.create({ ...input.data, creator: 'operator', assignmentId, endsAt });
     return reply.code(201).send({ heartbeat: heartbeatView(row) });
   });

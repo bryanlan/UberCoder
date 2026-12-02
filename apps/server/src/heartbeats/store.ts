@@ -52,6 +52,13 @@ export function nextSlot(anchor: number, intervalSeconds: number, now: number, r
   return { anchor: next, at: next + Math.round((random() * 0.3 - 0.15) * interval) };
 }
 
+/** The reason a schedule is refused, or null. Every first run must land before `endsAt`, at the latest jitter. */
+export function scheduleEndError(endsAt: number | null | undefined, intervalSeconds: number, now: number): string | null {
+  if (endsAt == null) return null;
+  if (!Number.isFinite(endsAt) || endsAt <= now) return 'endsAt must be in the future.';
+  return endsAt <= now + intervalSeconds * 1150 ? 'endsAt is before the first run could happen; move it later or shorten the interval.' : null;
+}
+
 type EventRow = { seq: number; runId: string | null; at: number; kind: string; detail: string };
 const parseEvent = (event: EventRow) => ({ ...event, detail: JSON.parse(event.detail) as Record<string, unknown> });
 
@@ -97,7 +104,8 @@ export class HeartbeatStore {
 
   create(input: HeartbeatInput): Heartbeat {
     const now = this.clock();
-    if (input.endsAt != null && (!Number.isFinite(input.endsAt) || input.endsAt <= now)) throw new Error('endsAt must be in the future.');
+    const endError = scheduleEndError(input.endsAt, input.intervalSeconds, now);
+    if (endError) throw new Error(endError);
     const id = randomUUID(), first = nextSlot(now, input.intervalSeconds, now, this.random);
     this.db.sqlite.prepare(`insert into heartbeats(id,kind,target_session_id,target_assignment_id,creator,voice,interval_s,
       anchor_at,next_fire_at,ends_at,end_on_finish,max_rounds,role,prompt,skip_no_activity,state)

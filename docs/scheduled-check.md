@@ -35,7 +35,8 @@ and `prompt`, delivered verbatim with no label. Its `endOnFinish` default is fal
 Owner-voice checker messages also carry no label; the checker is told to write
 short, informal notes and never to mention the check.
 Schedules can target bound conversations that have no coordination assignment.
-Intervals are seconds (60 through 604800). Schedule timestamps are ISO 8601.
+Intervals are seconds (60 through 604800). An `endsAt` earlier than the latest possible first run
+(1.15 intervals from now) is refused, so a schedule can never end unfired. Schedule timestamps are ISO 8601.
 Event times are Unix milliseconds and pages return the next sequence as
 `nextAfter`.
 

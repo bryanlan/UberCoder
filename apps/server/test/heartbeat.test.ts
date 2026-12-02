@@ -78,8 +78,10 @@ it('retries a delivery refused under the session lock without advancing its sche
   let now = 100_000;
   const store = new HeartbeatStore(f.db, () => now, () => 0.5);
   try {
-    const row = store.create({ kind: 'static', voice: 'owner', creator: 'operator', sessionId: randomUUID(),
-      assignmentId: null, intervalSeconds: 60, prompt: 'Bryan: Fixture.' });
+    const input = { kind: 'static', voice: 'owner', creator: 'operator', sessionId: randomUUID(),
+      assignmentId: null, intervalSeconds: 60, prompt: 'Fixture.' } as const;
+    expect(() => store.create({ ...input, endsAt: now + 69_000 })).toThrow(/before the first run/);
+    const row = store.create({ ...input, endsAt: now + 69_001 });
     now = row.nextFireAt;
     const run = store.start(row)!;
     const retryAt = now + 5000;
@@ -120,6 +122,11 @@ it('exposes private schedules and events only to the configured operator routes'
     expect((await x.app.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
     expect((await x.app.inject({ method: 'POST', url, headers: x.headers, payload, remoteAddress: '192.0.2.2' })).statusCode).toBe(401);
     expect((await x.app.inject({ method: 'POST', url: '/api/heartbeats', headers: x.headers, payload })).statusCode).toBe(404);
+    // An end before the latest possible first run would end the schedule unfired.
+    const early = await x.app.inject({ method: 'POST', url, headers: x.headers,
+      payload: { ...payload, endsAt: new Date(Date.now() + 65_000).toISOString() } });
+    expect(early.statusCode).toBe(400);
+    expect(early.json().error).toMatch(/before the first run/);
     const created = await x.app.inject({ method: 'POST', url, payload, headers: x.headers });
     expect(created.statusCode).toBe(201);
     const row = created.json().heartbeat;
@@ -253,7 +260,7 @@ it('applies checker scope, defaults, finish, expiry, permission and cooldown gat
     expect(x.checkers.busy()).toBe(false);
     expect(() => x.coordination.heartbeat(x.target.id, { operation: 'stop', id })).toThrow('Heartbeat not found');
     const surviving = (await x.create({ endOnFinish: false })).heartbeat.id;
-    const ending = (await x.create({ endsAt: new Date(Date.now() + 30_000).toISOString(), endOnFinish: false })).heartbeat.id;
+    const ending = (await x.create({ endsAt: new Date(Date.now() + 3_600_000).toISOString(), endOnFinish: false })).heartbeat.id;
     x.f.db.sqlite.prepare('update heartbeats set ends_at=? where id=?').run(Date.now() - 1, ending);
     await x.f.manager.wakePendingAssignments();
     expect(x.store.get(ending)?.lastOutcome).toBe('ends_at');
