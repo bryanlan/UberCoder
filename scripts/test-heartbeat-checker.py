@@ -35,13 +35,20 @@ class CheckerTest(unittest.TestCase):
                                     'token': 'fixture only', 'rounds': 1, 'voice': 'owner'})
         exchange.request = Mock(side_effect=[{'delivered': True}, {'pending': True}, {'reply': 'target final'}])
         with self.assertRaises(ValueError):
-            exchange.dispatch('send_message', {'text': 'Missing prefix'})
-        exchange.dispatch('send_message', {'text': 'Bryan: progress?'})
+            exchange.dispatch('send_message', {'text': '   '})
+        exchange.dispatch('send_message', {'text': 'progress?'})
         with patch.object(runner.time, 'sleep'):
             self.assertEqual(exchange.dispatch('wait_for_reply', {}), {'reply': 'target final'})
         with self.assertRaises(ValueError):
-            exchange.dispatch('send_message', {'text': 'Bryan: too many'})
-        self.assertEqual(exchange.history, [{'sent': 'Bryan: progress?', 'reply': 'target final'}])
+            exchange.dispatch('send_message', {'text': 'too many'})
+        self.assertEqual(exchange.history, [{'sent': 'progress?', 'reply': 'target final'}])
+
+    def test_owner_prompt_asks_for_the_owner_style_without_a_name_label(self):
+        config = {'role': 'reviewer', 'prompt': 'Check progress.'}
+        owner = runner.checker_prompt(config, Mock(owner=True, limit=2))
+        self.assertIn(runner.OWNER_VOICE, owner)
+        self.assertNotIn('Bryan', owner)
+        self.assertIn('Speak as a peer checker', runner.checker_prompt(config, Mock(owner=False, limit=2)))
 
     def test_neon_uses_bounded_exchange_and_reports_verdict(self):
         consult, exchange = Mock(), Mock()

@@ -31,7 +31,9 @@ Create a checker with `kind: "checker"`, `sessionId`, `intervalSeconds`,
 fields are `endsAt`, `endOnFinish` (default true), `maxRounds` (one through four,
 default two) and `skipNoActivity` (default false). A static question uses
 `kind: "static"`, `sessionId`, `intervalSeconds`, required ISO 8601 `endsAt`
-and `prompt` beginning with `Bryan: `. Its `endOnFinish` default is false.
+and `prompt`, delivered verbatim with no label. Its `endOnFinish` default is false.
+Owner-voice checker messages also carry no label; the checker is told to write
+short, informal notes and never to mention the check.
 Schedules can target bound conversations that have no coordination assignment.
 Intervals are seconds (60 through 604800). Schedule timestamps are ISO 8601.
 Event times are Unix milliseconds and pages return the next sequence as
@@ -96,7 +98,7 @@ There is no supported shell-to-Console notice route. As directed, the runner app
 
 This is an auth and session-input change. The new routes are outside MCP, coordination and grants:
 
-- `POST /api/local/person-message/:sessionId/input` accepts only `{text}` beginning `Bryan: ` and delivers through `SessionManager.sendInput`.
+- `POST /api/local/person-message/:sessionId/input` accepts only `{text}` (non-empty, at most 12000 characters) and delivers through `SessionManager.sendInput`.
 - `GET /api/local/person-message/:sessionId/messages` reads provider transcript messages merged with approved live input rows. It returns the last 100 user/assistant messages.
 
 Both require loopback plus a bearer key from `runtimeDir/person-message.key`, an owner-only regular file owned by the backend user. No key means the routes refuse access. Key generation is explicit: `python3 scripts/lead-check-runner.py --config PRIVATE_CONFIG --init-credential`. It creates a fresh key in place, never prints it, and refuses to overwrite a file. Cookies and CSRF are not used by these bearer-only routes. Existing browser auth is unchanged. The earlier external runner requires no additional config or database changes. The credential grants local message/read access to bound sessions; protect it as a runtime secret.

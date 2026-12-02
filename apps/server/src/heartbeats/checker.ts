@@ -126,7 +126,6 @@ export class HeartbeatCheckers {
     if (!exchange || exchange.stopped || exchange.run.runId !== runId) return { reason: 'ended' };
     const { run } = exchange;
     if (exchange.pending || exchange.sending || exchange.rounds >= (run.maxRounds ?? 0)) return { reason: 'round_limit_or_pending' };
-    if (run.voice === 'owner' && !text.startsWith('Bryan: ')) return { reason: 'expected_owner_prefix' };
     if (run.voice === 'agent' && (text.length > 1900 || text.startsWith('Bryan:'))) return { reason: 'invalid_peer_message' };
     exchange.sending = true;
     let messageId: string | undefined;

@@ -114,7 +114,7 @@ it('exposes private schedules and events only to the configured operator routes'
   const x = await fixture();
   try {
     const url = '/api/local/heartbeats';
-    const secret = 'Bryan: fixture private question';
+    const secret = 'fixture private question';
     const payload = { kind: 'static', sessionId: x.session.id, intervalSeconds: 60, prompt: secret,
       endsAt: new Date(Date.now() + 120_000).toISOString() };
     expect((await x.app.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
@@ -169,7 +169,7 @@ it.each(['agent', 'owner'] as const)('runs a %s checker in a throwaway structure
     const turnId = thread.activeTurnId!;
     const poll = x.coordination.poll(x.target.id);
     expect(thread.calls.find(call => call.method === 'sendTurn')?.args[0]).toMatchObject({
-      text: voice === 'agent' ? PEER_WAKE_PROMPT : 'Bryan: what changed?',
+      text: voice === 'agent' ? PEER_WAKE_PROMPT : 'what changed?',
     });
     if (voice === 'agent') {
       expect(poll.messages).toEqual([expect.objectContaining({ senderId: id, priority: 'P1', channel: 'peer',
@@ -201,7 +201,7 @@ it('gives the signed-in operator live targets, newest-first history and a CSRF-g
     const cookie = String(login.headers['set-cookie']).split(';')[0]!;
     const csrf = login.json().csrfToken as string;
     const schedule = () => x.store.create({ kind: 'static', sessionId: x.session.id, assignmentId: null, creator: 'operator',
-      voice: 'owner', intervalSeconds: 600, endsAt: Date.now() + 3_600_000, prompt: 'Bryan: fixture question' });
+      voice: 'owner', intervalSeconds: 600, endsAt: Date.now() + 3_600_000, prompt: 'fixture question' });
     const live = schedule(), ended = schedule();
     x.store.end(ended.id, 'console', 'ends_at');
     for (let i = 0; i < 120; i++) x.store.event(live, 'skipped', { reason: `fixture_${i}` });

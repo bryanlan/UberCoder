@@ -12,7 +12,7 @@ if (process.argv[2] === 'hang') {
   const base = `${config.url}/api/local/heartbeat-runs/${config.run_id}`;
   const headers = { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' };
   const result = await fetch(base + '/input', { method: 'POST', headers,
-    body: JSON.stringify({ text: (config.voice === 'owner' ? 'Bryan: ' : '') + 'what changed?' }) }).then(r => r.json());
+    body: JSON.stringify({ text: 'what changed?' }) }).then(r => r.json());
   if (!result.delivered) process.exit(2);
   for (;;) {
     const value = await fetch(base + '/reply', { headers }).then(r => r.json());

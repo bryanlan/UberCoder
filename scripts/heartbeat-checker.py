@@ -58,7 +58,7 @@ class Exchange:
             text = args['text'].strip()
             if self.pending or len(self.history) >= self.limit:
                 raise ValueError('Wait for the previous reply and respect the maximum rounds.')
-            if not text or len(text) > (12000 if self.owner else 1900) or (self.owner and not text.startswith('Bryan: ')):
+            if not text or len(text) > (12000 if self.owner else 1900):
                 raise ValueError('The message violates the configured delivery format.')
             result = self.request('/input', {'text': text})
             if not result.get('delivered'):
@@ -137,8 +137,14 @@ def verdict(value):
     return {'kind': 'verdict', 'line': line, 'end_heartbeat': end}
 
 
+OWNER_VOICE = ("Write as the person who owns this work, typing a quick note to the agent. Keep each message to one "
+               "to three short sentences in plain, informal words. No greeting, sign-off, name, label, heading, list "
+               "or formatting. Ask pointed questions or give a direct steer. Never mention a check, a schedule, a "
+               "reviewer, rounds or this mode.")
+
+
 def checker_prompt(config, exchange):
-    voice = 'Start every message exactly with "Bryan: ". Do not mention this check or its mode.' if exchange.owner else (
+    voice = OWNER_VOICE if exchange.owner else (
         'Speak as a peer checker. Do not claim to be the owner.')
     return f"""Review the target conversation using only the approved exchange. You have at most {exchange.limit} rounds.
 {voice}

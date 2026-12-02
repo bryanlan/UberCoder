@@ -22,8 +22,8 @@ export function registerPersonMessageRoutes(app: FastifyInstance, runtimeDir: st
     if (!localCredential(runtimeDir, request)) return reply.code(401).send({ error: 'Local credential required.' });
     const session = getSession(request);
     if (!session || session.status !== 'bound') return reply.code(404).send({ error: 'Bound session not found.' });
-    const body = z.object({ text: z.string().min(8).max(12000).startsWith('Bryan: ') }).strict().safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: 'Expected a prefixed message.' });
+    const body = z.object({ text: z.string().trim().min(1).max(12000) }).strict().safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Expected message text.' });
     try { await sessions.sendInput(session.id, body.data.text, true); return { ok: true }; }
     catch (error) {
       if (error instanceof SessionInputRejectedError) return reply.code(error.statusCode).send({ error: error.message });

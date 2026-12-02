@@ -20,5 +20,5 @@ export type AgentHeartbeatAction = z.infer<typeof agentHeartbeatAction>;
 export const ownerHeartbeatInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('checker'), voice: z.literal('owner').default('owner'), sessionId: id, ...checker }).strict(),
   z.object({ kind: z.literal('static'), voice: z.literal('owner').default('owner'), sessionId: id, ...cadence,
-    endsAt: heartbeatEnd, prompt: z.string().min(8).max(12000).startsWith('Bryan: ') }).strict(),
+    endsAt: heartbeatEnd, prompt: field(12000) }).strict(),
 ]);
