@@ -308,3 +308,51 @@ it('keeps an own heartbeat after real owner input once the cooldown passes, but 
     expect(x.store.events(id, 0).events.at(-1)).toMatchObject({ kind: 'skipped', detail: { reason: 'waiting_for_input' } });
   } finally { await x.close(); }
 });
+
+it('fires a one-time wake at its exact time, retries a blocked delivery shortly and never recurs', async () => {
+  const f = structuredSessionFixture();
+  let now = 1_000_000;
+  const store = new HeartbeatStore(f.db, () => now, () => 0.9);
+  try {
+    const input = { kind: 'own', voice: 'agent', creator: 'a', sessionId: randomUUID(), assignmentId: null,
+      intervalSeconds: 60, prompt: 'Check the nightly publish.' } as const;
+    expect(() => store.create({ ...input, wakeAt: now })).toThrow(/wakeAt must be in the future/);
+    expect(() => store.create({ ...input, wakeAt: now + 5000, endsAt: now + 5000 })).toThrow(/endsAt must be after wakeAt/);
+    const wakeAt = now + 6 * 3600_000;
+    const row = store.create({ ...input, wakeAt });
+    expect(row).toMatchObject({ once: 1, nextFireAt: wakeAt, anchorAt: wakeAt, endsAt: wakeAt + 24 * 3600_000 });
+    // Blocked without a retry time: retry in a minute, not a full interval later.
+    now = wakeAt;
+    store.skip(store.get(row.id)!, 'coordination_disabled');
+    expect(store.get(row.id)!.nextFireAt).toBe(now + 60_000);
+    // A refused delivery keeps the short retry slot set at start.
+    now += 60_000;
+    const run = store.start(store.get(row.id)!)!;
+    store.deferRun(run, 'provider_deferred');
+    expect(store.get(row.id)).toMatchObject({ state: 'scheduled', nextFireAt: now + 60_000 });
+    // An interrupted run (Console restart) retries promptly.
+    now += 60_000;
+    store.start(store.get(row.id)!);
+    now += 120_000;
+    store.reconcile();
+    expect(store.get(row.id)).toMatchObject({ state: 'scheduled', nextFireAt: now + 60_000 });
+  } finally { await f.cleanup(); }
+});
+
+it('delivers a missed one-time wake on the first tick after downtime, then ends it', async () => {
+  const x = await fixture();
+  try {
+    const wakeAt = new Date(Date.now() + 3600_000).toISOString();
+    const schedule = (await dispatchCoordination(x.coordination, { action: 'self_wake', assignmentId: x.target.id, token: x.target.token,
+      schedule: { wakeAt, objective: 'After 03:30, check the nightly publish.' } }) as { schedule: { id: string; once?: boolean; nextWakeAt: string } }).schedule;
+    expect(schedule).toMatchObject({ once: true, nextWakeAt: wakeAt });
+    await expect(dispatchCoordination(x.coordination, { action: 'self_wake', assignmentId: x.target.id, token: x.target.token,
+      schedule: { wakeAt, intervalSeconds: 600, objective: 'Both.' } })).rejects.toThrow(/exactly one of intervalSeconds/);
+    // The Console was down across the wake time: the row is overdue when it comes back.
+    x.f.db.sqlite.prepare('update heartbeats set next_fire_at=? where id=?').run(Date.now() - 12 * 3600_000, schedule.id);
+    await x.f.manager.wakePendingAssignments();
+    const kinds = x.store.events(schedule.id, 0).events.map(event => event.kind);
+    expect(kinds).toEqual(['fired', 'delivered', 'ended']);
+    expect(x.store.get(schedule.id)).toMatchObject({ state: 'ended', lastOutcome: 'delivered_once' });
+  } finally { await x.close(); }
+});

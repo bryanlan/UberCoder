@@ -152,6 +152,15 @@ Set `endsAt` to an ISO 8601 timestamp to retire the schedule at a specified time
 Completing the task or finishing the assignment also ends it. Cancellation ends
 future reminders and leaves any submitted turn to finish.
 
+For one wake at a set time, give `wakeAt` instead of `intervalSeconds`:
+`{"schedule":{"wakeAt":"2026-12-03T03:30:00-08:00","objective":"Check the nightly publish."}}`.
+It fires at that exact time, without jitter, and ends after one delivery. The same
+delivery gates apply. While a gate blocks it, or a delivery fails, it retries every
+minute. If Console is down at the wake time, it fires on the first check after
+restart. Without `endsAt` it ends unfired 24 hours after `wakeAt`; an `endsAt`
+must be later than `wakeAt`. One schedule exists per assignment, so for several set
+times, have each wake's objective set the next `wakeAt`.
+
 ### Peer checker heartbeats
 
 With operator authorization, use `heartbeat` with `operation: "create"` to

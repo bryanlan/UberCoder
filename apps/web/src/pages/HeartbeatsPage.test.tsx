@@ -10,7 +10,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const checker: OperatorHeartbeat = {
   id: 'hb-checker', kind: 'checker', sessionId: 'session-one', assignmentId: 'assignment-one', creator: 'operator', voice: 'owner',
-  intervalSeconds: 1800, nextFireAt: new Date(Date.now() + 12 * 60_000).toISOString(), endsAt: null, endOnFinish: true, maxRounds: 2,
+  intervalSeconds: 1800, once: false, nextFireAt: new Date(Date.now() + 12 * 60_000).toISOString(), endsAt: null, endOnFinish: true, maxRounds: 2,
   role: 'reviewer', prompt: 'Check the planner lead is on track.', skipNoActivity: true, state: 'scheduled',
   lastFireAt: '2026-12-01T09:00:00.000Z', lastOutcome: 'verdict', lastSkipReason: 'turn_busy',
   target: { title: 'Planner lead', projectSlug: 'planner', provider: 'claude', conversationRef: 'conv-1' },

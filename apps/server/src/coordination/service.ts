@@ -281,7 +281,8 @@ export class CoordinationService {
       if (!binding) throw new Error('Self-wake requires a unique, restorable Console conversation for this assignment.');
       if (existing) this.heartbeats.end(existing.id, id, 'replaced');
       const row = this.heartbeats.create({ kind: 'own', voice: 'agent', creator: id, assignmentId: id, sessionId: binding.id,
-        intervalSeconds: input.intervalSeconds, endsAt: input.endsAt ? Date.parse(input.endsAt) : null, prompt: input.objective });
+        intervalSeconds: input.intervalSeconds ?? 60, wakeAt: input.wakeAt ? Date.parse(input.wakeAt) : undefined,
+        endsAt: input.endsAt ? Date.parse(input.endsAt) : null, prompt: input.objective });
       return { schedule: selfWakeView(row) };
     }).immediate();
   }

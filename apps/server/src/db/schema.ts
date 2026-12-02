@@ -3,7 +3,7 @@ import { createCoordinationSchema, retireCoordinationEnforcement } from '../coor
 
 import { createHeartbeatSchema } from '../heartbeats/schema.js';
 
-export const CURRENT_SCHEMA_VERSION = 28;
+export const CURRENT_SCHEMA_VERSION = 29;
 
 /** Shared by migration 26's partial index and the flush query: SQLite uses the index only when the query repeats this text. */
 export const BLOCKED_SUPERVISOR_HANDOFF_SQL = "key>='supervisor-handoff:' and key<'supervisor-handoff;' and json_extract(value,'$.blockedReason') is not null";
@@ -377,6 +377,10 @@ const MIGRATIONS: Migration[] = [
     if (tableExists(sqlite, 'bound_sessions')) addColumnIfMissing(sqlite, 'bound_sessions', 'antigravity_profile', 'antigravity_profile text');
   } },
   { version: 28, name: 'heartbeats', up: createHeartbeatSchema },
+  { version: 29, name: 'heartbeat-once', up(sqlite) {
+    // A one-time wake fires once at its exact time, then ends.
+    if (tableExists(sqlite, 'heartbeats')) addColumnIfMissing(sqlite, 'heartbeats', 'once', 'once integer not null default 0');
+  } },
 ];
 
 /**

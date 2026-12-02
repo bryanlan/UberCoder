@@ -18,10 +18,13 @@ export interface HeartbeatInput {
   role?: string;
   prompt: string;
   skipNoActivity?: boolean;
+  /** A one-time wake at this exact time instead of a recurring cadence. */
+  wakeAt?: number;
 }
 
-export interface Heartbeat extends Omit<Required<HeartbeatInput>, 'endOnFinish' | 'maxRounds' | 'role' | 'skipNoActivity'> {
+export interface Heartbeat extends Omit<Required<HeartbeatInput>, 'endOnFinish' | 'maxRounds' | 'role' | 'skipNoActivity' | 'wakeAt'> {
   id: string;
+  once: 0 | 1;
   endOnFinish: 0 | 1;
   maxRounds: number | null;
   role: string | null;
@@ -41,7 +44,7 @@ export interface HeartbeatRun extends Heartbeat { state: 'running'; runId: strin
 
 const fields = `id,kind,target_session_id as sessionId,target_assignment_id as assignmentId,creator,voice,
   interval_s as intervalSeconds,anchor_at as anchorAt,next_fire_at as nextFireAt,ends_at as endsAt,
-  end_on_finish as endOnFinish,max_rounds as maxRounds,role,prompt,skip_no_activity as skipNoActivity,
+  end_on_finish as endOnFinish,max_rounds as maxRounds,role,prompt,skip_no_activity as skipNoActivity,once,
   state,last_fire_at as lastFireAt,last_delivered_at as lastDeliveredAt,last_finished_at as lastFinishedAt,last_outcome as lastOutcome,last_skip_reason as lastSkipReason,run_id as runId`;
 
 export function nextSlot(anchor: number, intervalSeconds: number, now: number, random: () => number): { anchor: number; at: number } {
@@ -57,6 +60,23 @@ export function scheduleEndError(endsAt: number | null | undefined, intervalSeco
   if (endsAt == null) return null;
   if (!Number.isFinite(endsAt) || endsAt <= now) return 'endsAt must be in the future.';
   return endsAt <= now + intervalSeconds * 1150 ? 'endsAt is before the first run could happen; move it later or shorten the interval.' : null;
+}
+
+/** A one-time wake retries a blocked or failed delivery after this delay and ends after one delivery. */
+export const ONCE_RETRY_MS = 60_000;
+/** A one-time wake that still cannot deliver ends this long after its wake time. */
+export const ONCE_DEFAULT_WINDOW_MS = 24 * 3600_000;
+
+/** The reason a one-time wake is refused, or null. */
+export function wakeAtError(wakeAt: number, endsAt: number | null | undefined, now: number): string | null {
+  if (!Number.isFinite(wakeAt) || wakeAt <= now) return 'wakeAt must be in the future.';
+  if (endsAt != null && (!Number.isFinite(endsAt) || endsAt <= wakeAt)) return 'endsAt must be after wakeAt.';
+  return null;
+}
+
+/** The slot after `now`: the next cadence slot, or a short retry for a one-time wake that has not delivered yet. */
+function following(row: Pick<Heartbeat, 'anchorAt' | 'intervalSeconds' | 'once'>, now: number, random: () => number) {
+  return row.once ? { anchor: row.anchorAt, at: now + ONCE_RETRY_MS } : nextSlot(row.anchorAt, row.intervalSeconds, now, random);
 }
 
 type EventRow = { seq: number; runId: string | null; at: number; kind: string; detail: string };
@@ -103,16 +123,18 @@ export class HeartbeatStore {
   }
 
   create(input: HeartbeatInput): Heartbeat {
-    const now = this.clock();
-    const endError = scheduleEndError(input.endsAt, input.intervalSeconds, now);
+    const now = this.clock(), once = input.wakeAt != null;
+    const endError = once ? wakeAtError(input.wakeAt!, input.endsAt, now) : scheduleEndError(input.endsAt, input.intervalSeconds, now);
     if (endError) throw new Error(endError);
-    const id = randomUUID(), first = nextSlot(now, input.intervalSeconds, now, this.random);
+    // A one-time wake fires at its exact time, without jitter.
+    const id = randomUUID(), first = once ? { anchor: input.wakeAt!, at: input.wakeAt! } : nextSlot(now, input.intervalSeconds, now, this.random);
+    const endsAt = input.endsAt ?? (once ? input.wakeAt! + ONCE_DEFAULT_WINDOW_MS : null);
     this.db.sqlite.prepare(`insert into heartbeats(id,kind,target_session_id,target_assignment_id,creator,voice,interval_s,
-      anchor_at,next_fire_at,ends_at,end_on_finish,max_rounds,role,prompt,skip_no_activity,state)
-      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled')`).run(id, input.kind, input.sessionId, input.assignmentId,
-      input.creator, input.voice, input.intervalSeconds, first.anchor, first.at, input.endsAt ?? null,
+      anchor_at,next_fire_at,ends_at,end_on_finish,max_rounds,role,prompt,skip_no_activity,once,state)
+      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled')`).run(id, input.kind, input.sessionId, input.assignmentId,
+      input.creator, input.voice, input.intervalSeconds, first.anchor, first.at, endsAt,
       Number(input.endOnFinish ?? input.kind !== 'static'), input.maxRounds ?? null, input.role ?? null, input.prompt,
-      Number(input.skipNoActivity ?? false));
+      Number(input.skipNoActivity ?? false), Number(once));
     return this.get(id)!;
   }
 
@@ -134,7 +156,7 @@ export class HeartbeatStore {
 
   skip(row: Heartbeat, reason: string, retryAt?: number): void {
     this.db.sqlite.transaction(() => {
-      const next = retryAt === undefined ? nextSlot(row.anchorAt, row.intervalSeconds, this.clock(), this.random)
+      const next = retryAt === undefined ? following(row, this.clock(), this.random)
         : { anchor: row.anchorAt, at: retryAt };
       const result = this.db.sqlite.prepare(`update heartbeats set anchor_at=?,next_fire_at=?,last_skip_reason=?
         where id=? and state='scheduled' and next_fire_at=?`).run(next.anchor, next.at, reason, row.id, row.nextFireAt);
@@ -145,7 +167,7 @@ export class HeartbeatStore {
   start(row: Heartbeat): HeartbeatRun | undefined {
     return this.db.sqlite.transaction(() => {
       const now = this.clock(), runId = randomUUID();
-      const next = nextSlot(row.anchorAt, row.intervalSeconds, now, this.random);
+      const next = following(row, now, this.random);
       const result = this.db.sqlite.prepare(`update heartbeats set state='running',run_id=?,last_fire_at=?,
         anchor_at=?,next_fire_at=?,last_skip_reason=null where id=? and state='scheduled' and next_fire_at=? and (ends_at is null or ends_at>?)`)
         .run(runId, now, next.anchor, next.at, row.id, row.nextFireAt, now);
@@ -229,8 +251,7 @@ export class HeartbeatStore {
       const rows = this.db.sqlite.prepare(`select ${fields} from heartbeats where state='running'`).all() as Heartbeat[];
       for (const row of rows) {
         this.event(row, 'failed', { reason: 'restart' });
-        const next = row.nextFireAt > now ? { anchor: row.anchorAt, at: row.nextFireAt }
-          : nextSlot(row.anchorAt, row.intervalSeconds, now, this.random);
+        const next = row.nextFireAt > now ? { anchor: row.anchorAt, at: row.nextFireAt } : following(row, now, this.random);
         this.db.sqlite.prepare(`update heartbeats set state='scheduled',run_id=null,last_outcome='restart',
           anchor_at=?,next_fire_at=? where id=?`).run(next.anchor, next.at, row.id);
       }
@@ -242,7 +263,7 @@ export function heartbeatView(row: Heartbeat) {
   const { anchorAt, runId, lastDeliveredAt, lastFinishedAt, ...view } = row;
   const iso = (at: number | null) => at == null ? null : new Date(at).toISOString();
   return { ...view, nextFireAt: new Date(row.nextFireAt).toISOString(), endsAt: iso(row.endsAt), lastFireAt: iso(row.lastFireAt),
-    endOnFinish: Boolean(row.endOnFinish), skipNoActivity: Boolean(row.skipNoActivity) };
+    endOnFinish: Boolean(row.endOnFinish), skipNoActivity: Boolean(row.skipNoActivity), once: Boolean(row.once) };
 }
 
 export function agentHeartbeatView(row: Heartbeat) {

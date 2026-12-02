@@ -763,6 +763,7 @@ export class SessionManager {
           if ('turnId' in result) {
             this.heartbeats.delivered(run);
             this.heartbeats.settle(run, 'delivered');
+            if (run.once) this.heartbeats.end(run.id, 'console', 'delivered_once');
           } else {
             this.heartbeats.deferRun(run, result.reason, result.retryAt);
           }

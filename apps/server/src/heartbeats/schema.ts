@@ -18,6 +18,7 @@ export function createHeartbeatSchema(db: Database.Database): void {
       role text,
       prompt text not null,
       skip_no_activity integer not null default 0,
+      once integer not null default 0,
       state text not null check (state in ('scheduled','running','ended','failed')),
       last_fire_at integer,
       last_delivered_at integer,

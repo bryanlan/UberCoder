@@ -34,7 +34,10 @@ const inputSchema = z.object({
   continuation: z.enum(['unattended', 'waiting_for_input']).optional(), supervisorId: z.string().uuid().nullable().optional(),
   task: z.object({ deliverable: text.max(500).optional(), doneWhen: text.max(500).optional(), evidencePath: text.max(1000).optional(), state: z.enum(['working', 'blocked', 'done']).optional(), actionNeeded: text.max(500).nullable().optional() }).strict().optional(),
   heartbeat: agentHeartbeatAction.optional(),
-  schedule: z.object({ intervalSeconds: heartbeatInterval, objective: text.max(1000), endsAt: heartbeatEnd.optional() }).strict().nullable().optional(),
+  schedule: z.object({ intervalSeconds: heartbeatInterval.optional(), wakeAt: heartbeatEnd.optional(), objective: text.max(1000),
+    endsAt: heartbeatEnd.optional() }).strict()
+    .refine(s => (s.intervalSeconds === undefined) !== (s.wakeAt === undefined), 'Give exactly one of intervalSeconds (recurring) or wakeAt (one time).')
+    .nullable().optional(),
   expectedTaskRevision: z.number().int().nonnegative().optional(), awaiting: text.max(500).nullable().optional(),
   offset: z.number().int().nonnegative().default(0),
   successorId: z.string().uuid().optional(),

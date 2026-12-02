@@ -149,7 +149,7 @@ export function HeartbeatsPage({ csrfToken, backHref }: { csrfToken?: string; ba
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2"><StateBadge state={row.state} /><TargetLink row={row} className="truncate font-medium text-slate-100" /></div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5"><Chip>{kindLabels[row.kind]}</Chip><Chip>{voiceLabels[row.voice]}</Chip><Chip>{cadence(row.intervalSeconds)}</Chip></div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5"><Chip>{kindLabels[row.kind]}</Chip><Chip>{voiceLabels[row.voice]}</Chip><Chip>{row.once ? 'Once' : cadence(row.intervalSeconds)}</Chip></div>
               </div>
               <div className="flex shrink-0 gap-2">
                 <button type="button" className={button} aria-label={`History for ${row.target?.title ?? row.id}`} onClick={() => setParam('id', row.id)}>History</button>
@@ -288,7 +288,7 @@ function HeartbeatDetail({ id, fallback, onClose, onStop, stopping }: { id: stri
     {row && <>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">
         {([
-          ['Kind', kindLabels[row.kind]], ['Voice', voiceLabels[row.voice]], ['Cadence', `${cadence(row.intervalSeconds)} ±15%`],
+          ['Kind', kindLabels[row.kind]], ['Voice', voiceLabels[row.voice]], ['Cadence', row.once ? 'Once, at its wake time' : `${cadence(row.intervalSeconds)} ±15%`],
           ['Next', row.state === 'ended' ? '—' : `${nextLabel(row, now)} · ${stamp(row.nextFireAt)}`], ['End', endLabel(row)],
           ['Last fired', row.lastFireAt ? stamp(row.lastFireAt) : 'Never'], ['Created by', creatorLabel(row.creator)],
           ...(row.kind === 'checker' ? [['Role', row.role ?? '—'], ['Rounds', String(row.maxRounds ?? '—')]] : []),

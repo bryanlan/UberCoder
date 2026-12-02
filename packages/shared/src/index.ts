@@ -822,6 +822,8 @@ export interface OperatorHeartbeat {
   role: string | null;
   prompt: string;
   skipNoActivity: boolean;
+  /** A one-time wake: it fires once at its wake time, then ends, and `intervalSeconds` is unused. */
+  once: boolean;
   state: 'scheduled' | 'running' | 'ended' | 'failed';
   lastFireAt: string | null;
   lastOutcome: string | null;

@@ -69,7 +69,7 @@ by the scripted heartbeat tests.
 The signed-in browser opens **Heartbeats** from the Console header (or the
 mobile menu) at `/heartbeats`. The page lists every live schedule; **Show
 ended** adds ended ones. Each row shows the target conversation as a link,
-the kind (self-wake, checker or fixed question), the voice, the cadence, the
+the kind (self-wake, checker or fixed question), the voice, the cadence ("Once" for a one-time self-wake), the
 next fire time, the end time or end-on-finish, the state, and the last skip
 reason or else the last outcome. **History** (`?id=`) adds the prompt or fixed
 text and a newest-first timeline: each run's firing, model choice, deliveries,
