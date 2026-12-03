@@ -485,6 +485,29 @@ it.each(['assignment', 'session', 'scope'] as const)('retains valid positive own
   expect(result.issues.some(i => i.code.endsWith(':INVALID_ITEM'))).toBe(true);
 });
 
+it('leaves checker heartbeat sender rows out of the agent list without faulting ownership', () => {
+  const options = fixture(), baseline = engineeringSummary(options), db = new Database(options.database);
+  // The send-only sender row enqueueHeartbeatPeer writes for each checker run: no process, no session.
+  db.prepare('insert into coordination_assignments values(?,?,?,?,?,?,?,?,?,?)')
+    .run('run-1', 'codex', 'heartbeat:run-1', 'Heartbeat checker', 'finished', 0, '', stamp, stamp, 'PRIVATE_TOKEN');
+  db.close();
+  const result = engineeringSummary(options);
+  expect(result.sources.console.status).toBe(baseline.sources.console.status);
+  expect(result.issues.some(i => i.code === 'assignments:INVALID_ITEM')).toBe(false);
+  expect(result.agents.assignments?.some(a => a.id === 'run-1')).toBe(false);
+  expect(result.agents.assignments).toHaveLength(baseline.agents.assignments!.length);
+});
+
+it('still reports a processless row that is not a checker sender', () => {
+  const options = fixture(), db = new Database(options.database);
+  db.prepare('insert into coordination_assignments values(?,?,?,?,?,?,?,?,?,?)')
+    .run('run-2', 'codex', 'heartbeat:other', 'Heartbeat checker', 'finished', 0, '', stamp, stamp, 'PRIVATE_TOKEN');
+  db.close();
+  const result = engineeringSummary(options);
+  expect(result.sources.console.status).toBe('partial');
+  expect(result.issues.some(i => i.code === 'assignments:INVALID_ITEM')).toBe(true);
+});
+
 it('isolates a process lookup failure while retaining other verified live owners', () => {
   const options = fixture(), lookup = options.processIdentity;
   const result = engineeringSummary({ ...options, processIdentity: pid => { if (pid === 101) throw new Error('PRIVATE_PROCESS_ERROR'); return lookup(pid); } });

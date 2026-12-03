@@ -93,8 +93,9 @@ function readAssignments(db: Database.Database, options: SummaryOptions, now: nu
     }
     return identities.get(pid) ?? null;
   };
+  // A checker heartbeat's send-only sender row (enqueueHeartbeatPeer) has no process or session; it is not an agent.
   const rows = validRows(db.prepare(`select id,provider,description,status,native_session_id,pid,process_start,started_at,last_seen_at
-    from coordination_assignments order by started_at desc,id`).all() as AssignmentRow[], row => nonempty(row.id)
+    from coordination_assignments where native_session_id is not 'heartbeat:'||id order by started_at desc,id`).all() as AssignmentRow[], row => nonempty(row.id)
       && nonempty(row.provider) && text(row.description) && ['active', 'waiting', 'finished', 'disconnected'].includes(row.status)
       && nonempty(row.native_session_id) && integer(row.pid, 1) && nonempty(row.process_start)
       && timestamp(row.started_at) && timestamp(row.last_seen_at), report, 'assignments');
