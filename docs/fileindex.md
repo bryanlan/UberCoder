@@ -13,7 +13,7 @@
   session event-log live rows.
 - `apps/server/src/routes/` - Fastify API routes for auth, conversations, sessions, projects,
   settings, and live events.
-- `apps/server/src/providers/` - Codex, Claude, Grok and Vibe adapters and transcript normalization.
+- `apps/server/src/providers/` - Codex, Claude, Grok, Vibe and Antigravity adapters and transcript normalization.
 - `apps/server/test/` - Vitest coverage for server routes, providers, sessions, live output, and
   indexing behavior.
 - `apps/web/src/features/conversation/` - client-side conversation data fetching, scroll control,
@@ -165,7 +165,7 @@
 - `apps/web/src/lib/query-client.ts` - authentication cache shared by the API client and React.
 - `apps/web/e2e/settings.spec.ts` - browser coverage for settings, explicit project additions, and legacy project migration behavior.
 - `scripts/generate-password-hash.mjs` - operator helper for auth password hashes.
-- `apps/server/src/heartbeats/` — durable heartbeat schedules, attempt history, validation and checker process lifecycle.
+- `apps/server/src/heartbeats/` — durable heartbeat schedules, attempt history, validation and checker process lifecycle; `apps/server/src/routes/heartbeats.ts` serves the browser Heartbeats page and the loopback-credentialed local routes (`routes/local-credential.ts`).
 - `scripts/heartbeat-checker.py` — bounded checker model selection and turn exchange.
 - `scripts/typed-input-records.mjs` - read-only listing of the typed-input record for a time window, as JSON lines; the entry point for a local collector.
 - `scripts/worktree-sweep.mjs` - inventory and guarded cleanup of agent-created Git worktrees and landed or expired snapshot branches across Console repositories; reads Console SQLite read-only. Contract: `docs/worktree-lifecycle.md`; fixtures in `apps/server/test/worktree-sweep.test.ts`.
@@ -276,6 +276,7 @@ Test and verification anchors:
 
 - `apps/server/src/coordination/{schema,service,git,transport}.ts` — assignment activity, peer inboxes, read-only repository discovery, private agent RPC and authenticated browser views; migration 7 retires enforcement.
 - `apps/server/src/coordination/inbox-policy.ts` and `broadcasts.ts` — sender priority, validity, indexed expiry and idempotency receipts; shared opt-in category board and fifteen-minute new-mail notices.
+- `apps/server/src/coordination/self-wake.ts` — the self-wake input contract (one recurring interval or one `wakeAt` time, an objective and optional end) mapped onto heartbeat rows.
 - `apps/server/src/coordination/continuation.ts` — explicit continuation permission, supervisor links, durable result signals and bounded idle recovery in SQLite metadata.
 - `apps/server/src/coordination/tasks.ts` - supervised task records, revisioned state transitions
   and dispatch eligibility checks.
@@ -364,6 +365,7 @@ Run recovery ownership (requires explicit unattended permission):
   (also behind a real session host for the restart cases). The shared ACP pieces (readers, method names, standard update
   mapping, permissions, prompt blocks, MCP list, environment, host id, unresponsive bound) live in
   `apps/server/src/providers/transport/acp/`.
+- `apps/server/src/providers/transport/antigravity/` — the Antigravity plugin (`agy acp --stdio --dangerously-skip-permissions`, one process per conversation behind its own session host): `antigravity-instance.ts` (launch, MCP servers, environment), `antigravity-session.ts` (turns and session state), `protocol.ts` (ACP command, capabilities, notices) and `index.ts` (plugin entry). `apps/server/src/providers/antigravity-provider.ts`, `antigravity-store.ts` and `transcripts/antigravity.ts` list and parse past conversations from `~/.gemini/antigravity-cli`. `apps/server/test/structured-antigravity-plugin.test.ts` runs the plugin against `apps/server/test/helpers/fake-antigravity.mjs`, and `antigravity-provider.test.ts` covers discovery.
 - `apps/server/src/providers/transport/vibe/` — the Mistral Vibe plugin (`vibe-acp` with no flags, one process per
   conversation behind its own session host `vibe-<conversationId>`): `vibe-instance.ts` (launch, attach-only reattach,
   trust and auto-approve, `session/load`, the store check for a turn that finished while disconnected, coordination
