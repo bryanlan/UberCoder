@@ -299,6 +299,91 @@ describe('Structured sleep, restore and release', () => {
     expect(f.plugin.instance!.calls.filter(call => call.method === 'resume')).toHaveLength(1);
   });
 
+  it('allows manual suspend on an idle active coordination assignment and syncs assignment status on structured turns', async () => {
+    const f = await fixture();
+    const coordination = new CoordinationService(f.db, { enabled: true, pilotPaths: [] });
+    const statusOf = (id: string) => (f.db.sqlite.prepare('select status from coordination_assignments where id=?').get(id) as { status: string }).status;
+
+    const { session } = await f.bindNew();
+    const assignmentId = coordination.register({
+      provider: session.provider,
+      nativeSessionId: session.conversationRef,
+      token: randomUUID(),
+      pid: process.pid,
+      cwd: f.root,
+    }).assignmentId!;
+    expect(statusOf(assignmentId)).toBe('active');
+
+    // Idle session with active assignment (e.g. just registered, or provider without CLI Stop hooks) suspends cleanly and flips to waiting.
+    const suspended = await f.manager.suspendSession(session.id);
+    expect(suspended.manualSuspendedAt).toBeTruthy();
+    expect(statusOf(assignmentId)).toBe('waiting');
+
+    await f.manager.resumeSession(session.id);
+    await f.manager.sendInput(session.id, 'do work');
+    await settle();
+    expect(statusOf(assignmentId)).toBe('active');
+    await expect(f.manager.suspendSession(session.id)).rejects.toThrow(/turn is running/i);
+
+    f.plugin.instance!.sessions.at(-1)!.completeTurn();
+    await settle();
+    expect(statusOf(assignmentId)).toBe('waiting');
+    const lastUpdate = f.events
+      .filter((event): event is Extract<typeof event, { type: 'session.updated' }> => event.type === 'session.updated' && event.session.id === session.id)
+      .at(-1);
+    expect(lastUpdate?.session.isWorking).toBe(false);
+
+    // Interrupted turns also flip active -> waiting.
+    await f.manager.sendInput(session.id, 'interrupt me');
+    await settle();
+    expect(statusOf(assignmentId)).toBe('active');
+    f.plugin.instance!.sessions.at(-1)!.completeTurn('interrupted');
+    await settle();
+    expect(statusOf(assignmentId)).toBe('waiting');
+
+    // Manual suspend on an already idle-suspended row with an active assignment also flips it to waiting.
+    const idleFixture = await fixture();
+    const idleCoordination = new CoordinationService(idleFixture.db, { enabled: true, pilotPaths: [] });
+    const { session: sleeper } = await idleFixture.bindNew();
+    const sleeperAssignmentId = idleCoordination.register({
+      provider: sleeper.provider,
+      nativeSessionId: sleeper.conversationRef,
+      token: randomUUID(),
+      pid: process.pid,
+      cwd: idleFixture.root,
+    }).assignmentId!;
+    backdate(idleFixture, sleeper.id, 180);
+    await idleFixture.manager.reconcileSessions();
+    expect(idleFixture.row(sleeper.id).idleSuspendedAt).toBeTruthy();
+    await idleFixture.manager.suspendSession(sleeper.id);
+    expect(idleFixture.row(sleeper.id).manualSuspendedAt).toBeTruthy();
+    expect((idleFixture.db.sqlite.prepare('select status from coordination_assignments where id=?').get(sleeperAssignmentId) as { status: string }).status).toBe('waiting');
+
+    // Disconnected assignments stay disconnected across turns and manual suspend.
+    f.db.sqlite.prepare("update coordination_assignments set status='disconnected' where id=?").run(assignmentId);
+    await f.manager.sendInput(session.id, 'while disconnected');
+    await settle();
+    expect(statusOf(assignmentId)).toBe('disconnected');
+    f.plugin.instance!.sessions.at(-1)!.completeTurn();
+    await settle();
+    expect(statusOf(assignmentId)).toBe('disconnected');
+    await f.manager.suspendSession(session.id);
+    expect(statusOf(assignmentId)).toBe('disconnected');
+    await f.manager.resumeSession(session.id);
+
+    // Finished assignments stay finished across subsequent turns and manual suspend.
+    coordination.finish(assignmentId, 'Done');
+    expect(statusOf(assignmentId)).toBe('finished');
+    await f.manager.sendInput(session.id, 'follow-up');
+    await settle();
+    expect(statusOf(assignmentId)).toBe('finished');
+    f.plugin.instance!.sessions.at(-1)!.completeTurn();
+    await settle();
+    expect(statusOf(assignmentId)).toBe('finished');
+    await f.manager.suspendSession(session.id);
+    expect(statusOf(assignmentId)).toBe('finished');
+  });
+
   it('reads asleep while the thread is unloaded (manual and idle sleep), and idle again once it is restored', async () => {
     const statusesOf = (f: StructuredSessionFixture, sessionId: string) => f.events
       .flatMap(event => event.type === 'session.screen-updated' && event.sessionId === sessionId ? [event.screen.status] : []);

@@ -528,19 +528,12 @@ try {
   await step('j', 'manual sleep ends the process; restore resumes the same session on a new process', async values => {
     const pidBefore = claudePid();
     const epochBefore = epoch();
-    // An interrupted turn runs no Stop hook, so the assignment can stay `active`, and a manual sleep is refused while it is.
     values.assignmentBefore = assignment()?.status ?? 'none';
-    if (values.assignmentBefore === 'active') {
-      const refused = await call('POST', `/api/sessions/${sessionId}/suspend`);
-      assert.equal(refused.status, 409, 'A manual sleep must be refused while the assignment is active.');
-      values.refusedWhileActive = true;
-      await converse(PROMPTS.settle, 'SETTLED');
-      await wait('the assignment to leave `active` after a completed turn', () => assignment()?.status !== 'active', 30_000);
-    }
     const record = kit.hostRecord(hostId());
     const suspended = await api('POST', `/api/sessions/${sessionId}/suspend`);
     assert.ok(suspended.session.manualSuspendedAt, 'manualSuspendedAt must be set.');
     assert.ok(row().manual_suspended_at);
+    assert.notEqual(assignment()?.status, 'active', 'Manual sleep must leave no assignment active.');
     values.manualSuspendedAt = suspended.session.manualSuspendedAt;
     await wait('the claude process to exit', () => !alive(pidBefore), 15_000, 100);
     await wait('the session host to exit', () => !alive(record.host.pid), 15_000, 100);

@@ -2441,22 +2441,35 @@ export class SessionManager {
     await this.runtimes.run(sessionId, 'releaseSession', () => this.releaseSessionInternal(sessionId));
   }
 
+  private syncCoordinationAssignmentStatus(
+    session: BoundSession,
+    nextStatus: 'active' | 'waiting',
+    at: string,
+  ): void {
+    const assignment = this.assignmentForSession(session);
+    const expectedCurrent = nextStatus === 'active' ? 'waiting' : 'active';
+    if (!assignment || assignment.status !== expectedCurrent) return;
+    this.db.sqlite.prepare(`
+      update coordination_assignments
+      set status = ?, last_seen_at = ?
+      where id = ? and status = ?
+    `).run(nextStatus, at, assignment.id, expectedCurrent);
+  }
+
   private hasActiveCoordinationAssignment(session: BoundSession): boolean {
-    const assignment = this.db.sqlite.prepare(`
-      select status from coordination_assignments
-      where provider = ? and native_session_id = ?
-    `).get(session.provider, session.conversationRef) as { status: string } | undefined;
-    // Turn-end hooks mark unfinished assignments waiting; provider readiness
-    // checks below still protect a running turn and queued input.
-    return assignment?.status === 'active';
+    // Turn-end hooks and structured turn-terminal sync mark unfinished assignments waiting;
+    // provider readiness checks below still protect a running turn and background work.
+    return this.assignmentForSession(session)?.status === 'active';
   }
 
   private async suspensionBlockReason(session: BoundSession, mode: 'manual' | 'idle' | 'pressure'): Promise<'assignment' | 'busy' | 'turn_running' | 'queued_input' | 'background_work' | undefined> {
     const current = this.db.boundSessions.getById(session.id);
     if (!current || !current.shouldRestore || current.status !== 'bound' || current.modelProfileRequest
       || current.manualSuspendedAt || current.pressureSuspendedAt || current.conversationRef.startsWith('pending:')) return 'busy';
-    // An assignment can remain active after SessionStart without a running turn. Ordinary idle sleep goes by the turn alone.
-    if (mode !== 'idle' && this.hasActiveCoordinationAssignment(session)) return 'assignment';
+    // An assignment can remain active after SessionStart/registration without a running turn.
+    // Manual suspend and ordinary idle sleep go by the live turn and background-work checks;
+    // automatic memory-pressure suspension still avoids evicting an active assignment.
+    if (mode === 'pressure' && this.hasActiveCoordinationAssignment(session)) return 'assignment';
     if (this.structured.turnRunning(session)) return 'turn_running';
     // A process that reports shell commands or subagents it left running keeps them: ending the process would kill them.
     if (this.structured.hasBackgroundWork(session)) return 'background_work';
@@ -2471,9 +2484,11 @@ export class SessionManager {
       const session = this.mustGetSession(sessionId);
       if (session.manualSuspendedAt || session.pressureSuspendedAt) return session;
       if (session.idleSuspendedAt && !this.structured.alive(session)) {
-        this.db.boundSessions.setManualSuspendedAt(session.id, nowIso());
+        const at = nowIso();
+        this.db.boundSessions.setManualSuspendedAt(session.id, at);
         const suspended = this.db.boundSessions.setIdleSuspendedAt(session.id, undefined)!;
         this.cancelQueuedInputs(session.id);
+        this.syncCoordinationAssignmentStatus(suspended, 'waiting', at);
         this.eventBus.emit({ type: 'session.updated', session: suspended });
         return suspended;
       }
@@ -2482,9 +2497,6 @@ export class SessionManager {
         throw new SessionInputRejectedError('Only an idle, established session can be suspended.');
       }
       const blockReason = await this.suspensionBlockReason(session, 'manual');
-      if (blockReason === 'assignment') {
-        throw new SessionInputRejectedError('This session has an active coordination assignment.');
-      }
       if (blockReason === 'busy') {
         throw new SessionInputRejectedError('The provider is busy or has queued input.');
       }
@@ -2497,12 +2509,14 @@ export class SessionManager {
       this.stopWatching(session.id);
       this.runtimes.clearEphemeral(session.id);
       this.runRecovery.cancel(session.id);
-      let suspended = this.db.boundSessions.setManualSuspendedAt(session.id, nowIso());
+      const suspendedAt = nowIso();
+      let suspended = this.db.boundSessions.setManualSuspendedAt(session.id, suspendedAt);
       if (!suspended) throw new Error('Session disappeared while suspending.');
       if (suspended.idleSuspendedAt) suspended = this.db.boundSessions.setIdleSuspendedAt(session.id, undefined)!;
       this.cancelQueuedInputs(sessionId);
+      this.syncCoordinationAssignmentStatus(suspended, 'waiting', suspendedAt);
       suspended = this.mustGetSession(sessionId);
-      this.appendEvent(suspended, { type: 'status', text: 'Session suspended; opening this conversation will resume it.', timestamp: nowIso() });
+      this.appendEvent(suspended, { type: 'status', text: 'Session suspended; opening this conversation will resume it.', timestamp: suspendedAt });
       this.eventBus.emit({ type: 'session.updated', session: suspended });
       return suspended;
     });
@@ -3185,10 +3199,12 @@ export class SessionManager {
 
   private async handleStructuredConnectionLoss(session: BoundSession, reason?: string): Promise<void> {
     const wasWorking = session.isWorking;
+    const at = nowIso();
     this.clearWorkingExpiry(session.id);
     this.structuredMonitor(session.id).reset();
-    const lost = this.updateBoundSessionFields(session.id, { isWorking: false, updatedAt: nowIso() });
-    this.appendEvent(lost, { type: 'status', text: `The provider connection ended${reason ? ` (${reason})` : ''}. The session reconnects on next use.`, timestamp: nowIso() });
+    const lost = this.updateBoundSessionFields(session.id, { isWorking: false, updatedAt: at });
+    if (!this.structured.turnRunning(lost)) this.syncCoordinationAssignmentStatus(lost, 'waiting', at);
+    this.appendEvent(lost, { type: 'status', text: `The provider connection ended${reason ? ` (${reason})` : ''}. The session reconnects on next use.`, timestamp: at });
     this.eventBus.emit({ type: 'session.updated', session: lost });
     this.publishStructuredScreen(session.id);
     // Unfinished unattended work recovers through the backed-off controller, as after any lost provider process.
@@ -3385,6 +3401,7 @@ export class SessionManager {
     // when the session attached (a backend restart left it behind) is neither: the row is working again, and recency stays.
     const current = origin === 'provider' && !adopted ? this.updateBoundSessionFields(sessionId, { lastActivityAt: at, updatedAt: at }) : session;
     this.syncSessionWorkingState(current, { capturedAt: at });
+    this.syncCoordinationAssignmentStatus(current, 'active', at);
     this.runRecovery.changed(sessionId);
     this.publishStructuredScreen(sessionId);
   }
@@ -3427,7 +3444,9 @@ export class SessionManager {
     // Only a completed turn is provider-confirmed output; a Stop or failure is not a response.
     if (status === 'completed') this.updateBoundSessionFields(sessionId, { lastResponseAt: at, updatedAt: at });
     this.syncSessionWorkingState(this.mustGetSession(sessionId), { capturedAt: at });
-    this.eventBus.emit({ type: 'session.updated', session: this.mustGetSession(sessionId) });
+    const latest = this.mustGetSession(sessionId);
+    if (!this.structured.turnRunning(latest)) this.syncCoordinationAssignmentStatus(latest, 'waiting', at);
+    this.eventBus.emit({ type: 'session.updated', session: latest });
     void this.fillStructuredTranscriptPath(sessionId).catch((error: unknown) => {
       if (this.structuredEventsLive()) this.logger?.warn({ err: error, sessionId }, 'Indexing the structured transcript failed.');
     });

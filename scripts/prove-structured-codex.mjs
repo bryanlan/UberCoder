@@ -640,20 +640,11 @@ try {
     assert.equal((await api('GET', `/api/sessions/${sessionId}/screen`)).screen.status, 'Codex (app-server) idle', 'A loaded thread reads idle.');
     const epochBefore = epoch();
     assert.ok(epochBefore, 'The loaded thread must have an epoch.');
-    // An interrupted turn runs no Stop hook, so the assignment stays `active`, and Console refuses a manual sleep
-    // while an assignment is active. A completed turn marks it `waiting`.
     values.assignmentBefore = assignment()?.status ?? 'none';
-    if (values.assignmentBefore === 'active') {
-      const refused = await call('POST', `/api/sessions/${sessionId}/suspend`);
-      assert.equal(refused.status, 409, 'A manual sleep must be refused while the assignment is active.');
-      values.refusedWhileActive = true;
-      await send(PROMPTS.settle);
-      await waitForReply('SETTLED');
-      await wait('the assignment to leave `active` after a completed turn', () => assignment()?.status !== 'active', 30_000);
-    }
     const suspended = await api('POST', `/api/sessions/${sessionId}/suspend`);
     assert.ok(suspended.session.manualSuspendedAt, 'manualSuspendedAt must be set.');
     assert.ok(row().manual_suspended_at);
+    assert.notEqual(assignment()?.status, 'active', 'Manual sleep must leave no assignment active.');
     values.manualSuspendedAt = suspended.session.manualSuspendedAt;
     // Unloaded: the synthesized screen says asleep (published to the event stream; the poll has no screen for a suspended row).
     await wait('the asleep screen to be published', () => screens.at(-1) === 'Codex (app-server) asleep', 10_000, 100);
