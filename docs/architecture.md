@@ -692,9 +692,13 @@ Any restart requires an
 explicit user action. A rejection names its reason (a running turn on a provider that cannot steer, a slash command, an image
 the transport cannot take, a session that cannot be loaded) and says that nothing was sent.
 
-The desktop input's saved height is capped at 60% of the window height. Its
-44-pixel touch resize handle and visible Smaller button let the user reduce it;
-Smaller resets the input to 96 pixels without changing its draft.
+The desktop message box keeps the transcript the main reading area (2026-12-03, about 224 px of
+chrome instead of about 528 px on a laptop window). One toolbar row carries the model profile letters,
+the thinking level, Stop, collapse and the banner toggle; it wraps on a narrow window. Send and copy sit
+beside the input, and the live status is a single line below it. The thin grip on the box's top edge
+drags its height, which is saved and capped at 60% of the window height. A Smaller button appears only
+while the box is taller than its 96-pixel minimum and resets it without changing its draft. Collapsing
+and reopening the box keeps the draft.
 
 The Codex app-server is started with `check_for_update_on_startup=false`, so a host software-update menu never
 interrupts a conversation; Codex updates remain a host maintenance action.

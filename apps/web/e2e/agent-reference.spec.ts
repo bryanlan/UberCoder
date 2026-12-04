@@ -1,20 +1,19 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BoundSession, ConversationSummary, ProjectSummary, ProviderId } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 async function openConversation(page: Page, provider: ProviderId, unavailable = false) {
   const stamp = new Date().toISOString();
   const session: BoundSession = { id: 'current-session', provider, projectSlug: 'demo', conversationRef: 'current',
-    status: 'bound', shouldRestore: true, startedAt: stamp, updatedAt: stamp };
+    status: 'bound', shouldRestore: true, startedAt: stamp, updatedAt: stamp, lastResponseAt: stamp };
   const current: ConversationSummary = { ref: 'current', provider, projectSlug: 'demo', kind: 'history',
     title: 'Current chat', updatedAt: stamp, isBound: true, boundSessionId: session.id, degraded: false };
   const peerProvider = provider === 'codex' ? 'claude' : 'codex';
-  const peer: ConversationSummary = { ...current, ref: 'peer', projectSlug: 'peer-project', provider: peerProvider, title: 'Review helper' };
+  const peerSession: BoundSession = { ...session, id: 'peer-session', provider: peerProvider, projectSlug: 'peer-project', conversationRef: 'peer' };
+  const peer: ConversationSummary = { ...current, ref: 'peer', projectSlug: 'peer-project', provider: peerProvider, title: 'Review helper', boundSessionId: peerSession.id };
   function project(slug: string, conversation: ConversationSummary): ProjectSummary {
     return { slug, directoryName: slug, displayName: slug, path: `/fixture/${slug}`, tags: [], allowedLocalhostPorts: [],
-      providers: { codex: { id: 'codex', label: 'Codex', conversations: conversation.provider === 'codex' ? [conversation] : [] },
-        claude: { id: 'claude', label: 'Claude', conversations: conversation.provider === 'claude' ? [conversation] : [] },
-        grok: { id: 'grok', label: 'Grok', conversations: [] },
-        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] }, } };
+      providers: fixtureProviders({ codex: conversation.provider === 'codex' ? [conversation] : [], claude: conversation.provider === 'claude' ? [conversation] : [] }) };
   }
   const inputCalls: unknown[] = [];
   const lookups: string[] = [];
@@ -25,7 +24,7 @@ async function openConversation(page: Page, provider: ProviderId, unavailable = 
     codex: { routerProvider: 'openai', levels: { ultra: level('gpt-6-astra', 'GPT-6 Astra', 'xhigh'), high: level('gpt-6.1-sol', 'GPT-6.1 Sol', 'xhigh'), medium: level('gpt-6.1-terra', 'GPT-6.1 Terra', 'high'), low: level('gpt-6-luna', 'GPT-6 Luna', 'xhigh') } },
     claude: { routerProvider: 'anthropic', levels: { ultra: level('claude-fable-5-1', 'Claude Fable 5.1', 'xhigh'), high: level('claude-opus-5-5', 'Claude Opus 5.5', 'xhigh'), medium: level('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'high'), low: level('claude-haiku-5-5', 'Claude Haiku 5.5', 'high') } },
   } } }));
-  await page.route('**/api/projects/tree', route => route.fulfill({ json: { projects: [project('demo', current), project('peer-project', peer)], boundSessions: [session] } }));
+  await page.route('**/api/projects/tree', route => route.fulfill({ json: { projects: [project('demo', current), project('peer-project', peer)], boundSessions: [session, peerSession] } }));
   await page.route(`**/api/conversations/demo/${provider}/current/messages**`, route => route.fulfill({ json: {
     conversation: current, boundSession: session, messages: [], messagePage: { hasOlder: false, total: 0 },
   } }));

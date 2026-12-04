@@ -6,7 +6,7 @@ test('Bryan opens Heartbeats from the header, reads a history and stops a schedu
   const now = Date.now();
   const base: OperatorHeartbeat = {
     id: '11111111-1111-4111-8111-111111111111', kind: 'checker', sessionId: 'session-one', assignmentId: 'assignment-one',
-    creator: 'operator', voice: 'owner', intervalSeconds: 1800, nextFireAt: new Date(now + 12 * 60_000).toISOString(), endsAt: null,
+    creator: 'operator', voice: 'owner', once: false, intervalSeconds: 1800, nextFireAt: new Date(now + 12 * 60_000).toISOString(), endsAt: null,
     endOnFinish: true, maxRounds: 2, role: 'reviewer', prompt: 'Check the planner lead is on track and redirect it if not.',
     skipNoActivity: false, state: 'scheduled', lastFireAt: new Date(now - 18 * 60_000).toISOString(), lastOutcome: 'verdict',
     lastSkipReason: null, target: { title: 'Planner lead', projectSlug: 'planner', provider: 'claude', conversationRef: 'conv-1' },

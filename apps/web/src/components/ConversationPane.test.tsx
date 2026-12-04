@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -716,6 +716,20 @@ describe('ConversationPane message box', () => {
     expect(send).toHaveBeenLastCalledWith('session-1', {
       text: 'second message', submittedText: 'second message', keys: ['Enter'],
     });
+  });
+
+  it('keeps the desktop message box to one control row and keeps the draft across collapse', () => {
+    renderPane();
+    const panel = screen.getByTestId('input-panel');
+    expect(within(panel).queryByText('Expand to write a message.')).not.toBeInTheDocument();
+    expect(within(panel).getByLabelText('Thinking level')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'draft kept while collapsed' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Collapse message box' }));
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(within(panel).getByText('Expand to write a message.')).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Expand message box' }));
+    expect(screen.getByRole('textbox')).toHaveValue('draft kept while collapsed');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } });
   });
 
   it('Smaller resets an oversized saved input without changing the draft', () => {

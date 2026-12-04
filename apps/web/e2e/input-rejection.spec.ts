@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BoundSession, ConversationSummary, ProjectSummary, ProviderId, SessionKeystrokeRequest } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 const rejection = 'The session did not accept the message. Nothing was sent.';
 
@@ -8,7 +9,7 @@ async function openConversation(page: Page, provider: ProviderId, delivery: 'rej
   let session: BoundSession = {
     id: 'original-session', provider, projectSlug: 'demo', conversationRef: 'c1',
     status: 'bound', shouldRestore: true,
-    startedAt: stamp, updatedAt: stamp, isWorking: false,
+    startedAt: stamp, updatedAt: stamp, lastResponseAt: stamp, isWorking: false,
   };
   const conversation: ConversationSummary = {
     ref: 'c1', provider, projectSlug: 'demo', kind: 'history', title: 'Background build',
@@ -16,12 +17,7 @@ async function openConversation(page: Page, provider: ProviderId, delivery: 'rej
   };
   const project: ProjectSummary = {
     slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [],
-    providers: {
-      codex: { id: 'codex', label: 'Codex', conversations: provider === 'codex' ? [conversation] : [] },
-      claude: { id: 'claude', label: 'Claude', conversations: provider === 'claude' ? [conversation] : [] },
-      grok: { id: 'grok', label: 'Grok', conversations: [] },
-      vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-    },
+    providers: fixtureProviders({ codex: provider === 'codex' ? [conversation] : [], claude: provider === 'claude' ? [conversation] : [] }),
   };
   const inputCalls: { sessionId: string; body: SessionKeystrokeRequest }[] = [];
   const bindCalls: unknown[] = [];

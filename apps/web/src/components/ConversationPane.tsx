@@ -79,12 +79,10 @@ function LiveSessionStatus({
   }
 
   return (
-    <div className="border-t border-slate-800 bg-slate-900/90 px-4 py-3">
-      <div className="mb-2 text-[11px] uppercase tracking-[0.18em] text-slate-500">Status</div>
-      {metaLine && (
-        <div className="mb-1 font-mono text-sm leading-6 text-slate-400">{metaLine}</div>
-      )}
-      <div className="font-mono text-sm leading-6 text-slate-300">{statusText}</div>
+    <div className="flex flex-wrap items-baseline gap-x-3 border-t border-slate-800 bg-slate-900/90 px-4 py-1.5 font-mono text-xs leading-5">
+      <span className="font-sans text-[11px] uppercase tracking-[0.18em] text-slate-500">Status</span>
+      <span className="text-slate-300">{statusText}</span>
+      {metaLine && <span className="text-slate-400">{metaLine}</span>}
     </div>
   );
 }
@@ -555,7 +553,7 @@ function SessionComposer({
 
   const stopButton = <button type="button" aria-label="Interrupt session" title="Stop the active turn without sending your draft"
     onPointerDown={event => event.preventDefault()} onClick={() => { void stopTurn(); }}
-    className="min-h-11 rounded-xl border border-red-400/40 px-3 text-xs font-medium text-red-200 hover:bg-red-950">Stop</button>;
+    className={clsx('rounded-xl border border-red-400/40 px-3 text-xs font-medium text-red-200 hover:bg-red-950', mobileCollapsible ? 'min-h-11' : 'h-8')}>Stop</button>;
 
   function renderBridgeHeader(title: string, summary?: string): ReactNode {
     if (mobileCollapsible) {
@@ -565,15 +563,37 @@ function SessionComposer({
         <button type="button" aria-label="Close input" onClick={onCloseMobileInput} className="flex h-10 w-11 items-center justify-center text-slate-300"><X className="h-4 w-4" /></button>
       </div>;
     }
-    return <div className="mb-2 flex items-center justify-between gap-3 py-1">
-      <div className="min-w-0 flex-1"><div className="text-[11px] uppercase tracking-[0.18em] text-slate-500">{title}</div>{summary && <div className="mt-1 truncate text-sm text-slate-200">{summary}</div>}</div>
-      {stopButton}
-      <button type="button" aria-expanded={bridgeOpen} aria-label={bridgeOpen ? 'Collapse message box' : 'Expand message box'} onClick={onToggleBridge} className="rounded-xl border border-slate-700 p-2 text-slate-300"><ChevronDown className={clsx('h-4 w-4', bridgeOpen && 'rotate-180')} /></button>
-      <button type="button" aria-label={mobileChromeHidden ? 'Show banners' : 'Hide banners'} onClick={onToggleMobileChrome} className="rounded-xl border border-slate-700 p-2 text-slate-300"><ChevronDown className={clsx('h-4 w-4', !mobileChromeHidden && 'rotate-180')} /></button>
+    // Desktop: one toolbar row. Open, it carries the model and thinking controls; collapsed, it names the box.
+    return <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-1.5">
+      {bridgeOpen ? <>
+        <div className="flex flex-1 basis-0 items-center gap-2">
+          <span className="text-[11px] uppercase tracking-[0.16em] text-slate-500">Model</span>
+          {profileButtons}
+          <span className="w-0 min-w-0 flex-1 truncate text-xs text-slate-300" title={displayedProfileStatus}>{profileNotice ? '' : displayedProfileStatus}</span>
+        </div>
+        {thinkingControl}
+      </> : <div className="flex min-w-0 flex-1 items-baseline gap-3">
+        <span className="text-[11px] uppercase tracking-[0.18em] text-slate-500">{title}</span>
+        {summary && <span className="truncate text-sm text-slate-200">{summary}</span>}
+      </div>}
+      <div className="ml-auto flex items-center gap-2">
+        {bridgeOpen && bridgeHeight > MIN_BRIDGE_HEIGHT_PX && <button
+          type="button"
+          aria-label="Reset input height"
+          title="Shrink the message box to its smallest height"
+          onClick={() => { updateBridgeHeight(MIN_BRIDGE_HEIGHT_PX); captureRef.current?.focus({ preventScroll: true }); }}
+          className="h-8 touch-manipulation rounded-xl border border-slate-700 px-3 text-xs text-slate-300"
+        >
+          Smaller
+        </button>}
+        {stopButton}
+        <button type="button" aria-expanded={bridgeOpen} aria-label={bridgeOpen ? 'Collapse message box' : 'Expand message box'} onClick={onToggleBridge} className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-700 text-slate-300"><ChevronDown className={clsx('h-4 w-4', bridgeOpen && 'rotate-180')} /></button>
+        <button type="button" aria-label={mobileChromeHidden ? 'Show banners' : 'Hide banners'} onClick={onToggleMobileChrome} className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-700 text-slate-300"><ChevronDown className={clsx('h-4 w-4', !mobileChromeHidden && 'rotate-180')} /></button>
+      </div>
     </div>;
   }
 
-  const bridgeBodyClassName = mobileCollapsible ? (mobileInputPanel === 'reply' ? 'px-3 py-2' : 'flex flex-col px-3 pb-2') : 'px-4 py-4';
+  const bridgeBodyClassName = mobileCollapsible ? (mobileInputPanel === 'reply' ? 'px-3 py-2' : 'flex flex-col px-3 pb-2') : 'px-4 pb-3';
   const activeTarget = activeProfileTarget(modelProfiles, provider, activeModelProfile, autoRoute);
   const currentProfileMatchesVisibleModel = activeModelProfile
     ? (activeTarget ? visibleModelMatchesTarget(provider, { ...activeTarget, effort: chosenEffort ?? activeTarget.effort }, visibleModel) : undefined) !== false
@@ -590,109 +610,144 @@ function SessionComposer({
         ? `Current: ${modelProfileLabel(activeModelProfile)}`
         : `Existing session · choose ${profileChoice}`);
   const profileApplying = modelProfileRequest?.state === 'applying';
+  /** An error or a queued or failed switch: on desktop it gets its own unclipped line under the toolbar. */
+  const profileNotice = Boolean(profileError || modelProfileRequest);
   const profilesReady = modelProfiles.status === 'ready';
   const autoWarning = autoRoute?.decision?.source === 'fallback' ? autoRoute.decision.warning : undefined;
 
+  const profileButtons = (
+    <div className="flex" aria-label={`${providerLabel} model profile`}>
+      {MODEL_PROFILE_KEYS.map((profile) => {
+        const level = profile === 'auto' ? undefined : profileLevels?.[profile as FixedModelProfileKey];
+        const shortcut = MODEL_PROFILE_SHORTCUTS[profile];
+        const name = MODEL_PROFILE_NAMES[profile];
+        const missing = levelMissing(profile);
+        return (
+          <button
+            key={profile}
+            type="button"
+            disabled={!profilesReady || profileBusy || profileApplying || missing}
+            aria-label={`Use ${profile} ${providerLabel} profile`}
+            aria-pressed={activeModelProfile === profile && currentProfileMatchesVisibleModel}
+            title={profile === 'auto'
+              ? `Auto: the router picks a model when you send your next message (Alt ${shortcut})`
+              : missing
+                ? `${name}: ${providerLabel} has no ${name} model`
+                : level
+                  ? `${name}: ${level.label}, ${level.effort} (Alt ${shortcut})`
+                  : `${name} (Alt ${shortcut})`}
+            onClick={() => requestModelProfile(profile)}
+            className={clsx(
+              '-ml-px border border-slate-700 px-3 py-1.5 text-xs first:ml-0 first:rounded-l-lg last:rounded-r-lg disabled:opacity-50',
+              activeModelProfile === profile && currentProfileMatchesVisibleModel
+                ? 'bg-sky-500/20 text-sky-100'
+                : modelProfileRequest?.profile === profile
+                  ? 'bg-amber-500/15 text-amber-100'
+                  : 'bg-slate-950 text-slate-300 hover:bg-slate-800',
+            )}
+          >
+            {shortcut}
+          </button>
+        );
+      })}
+    </div>
+  );
+  /** Errors, Auto routing and a queued switch: shown under the model control only when there is something to say. */
+  const profileDetails = <>
+    {modelProfiles.status === 'error' ? (
+      <div className="mt-1 text-xs text-rose-300" role="alert" data-testid="model-profiles-error">{modelProfiles.message}</div>
+    ) : modelProfiles.status === 'loading' ? (
+      <div className="mt-1 text-[11px] text-slate-500">Loading model profiles…</div>
+    ) : null}
+    {autoLine ? (
+      <div className="mt-1 text-xs text-sky-200" data-testid="auto-route-line" title={autoLine.title}>{autoLine.line}</div>
+    ) : null}
+    {autoWarning ? (
+      <div className="mt-1 text-xs text-amber-300" role="status" data-testid="auto-route-warning">{autoWarning}</div>
+    ) : null}
+    {modelProfileRequest && modelProfileRequest.state !== 'applying' ? (
+      <button
+        type="button"
+        className="mt-1 text-[11px] text-slate-400 underline decoration-slate-600 underline-offset-2 hover:text-slate-200 disabled:opacity-50"
+        disabled={profileBusy}
+        onClick={() => { void cancelModelProfileRequest(); }}
+      >
+        Cancel queued profile
+      </button>
+    ) : null}
+  </>;
+  const thinkingHint = provider === 'claude' ? 'Stays selected until changed. Claude applies it on the next turn.' : 'Stays selected until changed. A model call already underway keeps its setting.';
+  const thinkingSelect = (
+    <select id="thinking-effort" title={thinkingHint} value={chosenEffort ?? ''} disabled={effortBusy} onChange={event => { if (event.target.value) void changeThinkingEffort(event.target.value); }} className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5">
+      <option value="" disabled>Profile default</option>
+      {(provider === 'codex' ? ['low', 'medium', 'high', 'xhigh', 'ultra'] : provider === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'xhigh']).map(effort => <option key={effort} value={effort}>{effort}</option>)}
+    </select>
+  );
+  const thinkingControl = <div className="flex items-center gap-2 text-xs text-slate-300">
+    <label htmlFor="thinking-effort">Thinking<span className="sr-only"> level</span></label>
+    {thinkingSelect}
+    {effortError && <span role="alert" className="text-rose-300">{effortError}</span>}
+  </div>;
+
+  const copyButton = (
+    <button
+      type="button"
+      aria-label="Copy latest assistant message"
+      title={copyingLastMessage ? 'Loading latest assistant message…' : 'Copy latest assistant message'}
+      disabled={copyingLastMessage}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => {
+        void handleCopyLatestAssistantMessage();
+      }}
+      className={clsx(
+        'inline-flex h-9 w-9 items-center justify-center rounded-xl border transition',
+        copiedLastMessage
+          ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+          : 'border-slate-700 text-slate-300 hover:border-slate-500 hover:bg-slate-800',
+        copyingLastMessage && 'cursor-not-allowed opacity-60',
+      )}
+    >
+      {copiedLastMessage ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+    </button>
+  );
   return (
     <div className={clsx('shrink-0 bg-slate-950/90', (!mobileCollapsible || mobileInputPanel) && 'border-t border-slate-800')} data-testid="input-panel">
+      {!mobileCollapsible && bridgeOpen && (
+        <button
+          type="button"
+          aria-label="Resize message box"
+          title="Drag to resize the message box"
+          onPointerDown={(event) => {
+            event.preventDefault();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            beginBridgeResize(event.clientY);
+          }}
+          className="group flex h-3 w-full touch-none cursor-row-resize items-center justify-center"
+        >
+          <span className="h-1 w-12 rounded-full bg-slate-700/90 transition group-hover:bg-slate-500" />
+        </button>
+      )}
       {(!mobileCollapsible || mobileInputPanel === 'controls') && renderBridgeHeader('Message', 'Expand to write a message.')}
       {bridgeOpen && (!mobileCollapsible || mobileInputPanel) && (
         <div className={bridgeBodyClassName}>
-          {!mobileCollapsible && <div className="mb-3 flex items-center gap-2">
-            <button
-              type="button"
-              aria-label="Resize message box"
-              title="Drag to resize the message box"
-              onPointerDown={(event) => {
-                event.preventDefault();
-                event.currentTarget.setPointerCapture(event.pointerId);
-                beginBridgeResize(event.clientY);
-              }}
-              className="flex h-11 flex-1 touch-none cursor-row-resize items-center justify-center rounded-xl text-slate-500 transition hover:text-slate-300"
-            >
-              <span className="h-1.5 w-16 rounded-full bg-slate-700/90" />
-            </button>
-            <button
-              type="button"
-              aria-label="Reset input height"
-              disabled={bridgeHeight <= MIN_BRIDGE_HEIGHT_PX}
-              onClick={() => updateBridgeHeight(MIN_BRIDGE_HEIGHT_PX)}
-              className="h-11 touch-manipulation rounded-xl border border-slate-700 px-3 text-xs text-slate-300 disabled:opacity-50"
-            >
-              Smaller
-            </button>
+          {!mobileCollapsible && <div className="flex flex-col items-start pb-1 empty:hidden">
+            {profileNotice && <div className={clsx('text-xs', profileError || modelProfileRequest?.state === 'failed' ? 'text-rose-300' : 'text-amber-200')} role="status">{displayedProfileStatus}</div>}
+            {profileDetails}
           </div>}
-          {(!mobileCollapsible || mobileInputPanel === 'controls') && (
+          {mobileCollapsible && mobileInputPanel === 'controls' && (
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2">
               <div>
                 <div className="text-[11px] uppercase tracking-[0.16em] text-slate-500">Session model</div>
                 <div className="text-xs text-slate-300">{displayedProfileStatus}</div>
-                {modelProfiles.status === 'error' ? (
-                  <div className="mt-1 text-xs text-rose-300" role="alert" data-testid="model-profiles-error">{modelProfiles.message}</div>
-                ) : modelProfiles.status === 'loading' ? (
-                  <div className="mt-1 text-[11px] text-slate-500">Loading model profiles…</div>
-                ) : null}
-                {autoLine ? (
-                  <div className="mt-1 text-xs text-sky-200" data-testid="auto-route-line" title={autoLine.title}>{autoLine.line}</div>
-                ) : null}
-                {autoWarning ? (
-                  <div className="mt-1 text-xs text-amber-300" role="status" data-testid="auto-route-warning">{autoWarning}</div>
-                ) : null}
-                {modelProfileRequest && modelProfileRequest.state !== 'applying' ? (
-                  <button
-                    type="button"
-                    className="mt-1 text-[11px] text-slate-400 underline decoration-slate-600 underline-offset-2 hover:text-slate-200 disabled:opacity-50"
-                    disabled={profileBusy}
-                    onClick={() => { void cancelModelProfileRequest(); }}
-                  >
-                    Cancel queued profile
-                  </button>
-                ) : null}
+                {profileDetails}
               </div>
-              <div className="flex" aria-label={`${providerLabel} model profile`}>
-                {MODEL_PROFILE_KEYS.map((profile) => {
-                  const level = profile === 'auto' ? undefined : profileLevels?.[profile as FixedModelProfileKey];
-                  const shortcut = MODEL_PROFILE_SHORTCUTS[profile];
-                  const name = MODEL_PROFILE_NAMES[profile];
-                  const missing = levelMissing(profile);
-                  return (
-                    <button
-                      key={profile}
-                      type="button"
-                      disabled={!profilesReady || profileBusy || profileApplying || missing}
-                      aria-label={`Use ${profile} ${providerLabel} profile`}
-                      aria-pressed={activeModelProfile === profile && currentProfileMatchesVisibleModel}
-                      title={profile === 'auto'
-                        ? `Auto: the router picks a model when you send your next message (Alt ${shortcut})`
-                        : missing
-                          ? `${name}: ${providerLabel} has no ${name} model`
-                          : level
-                            ? `${name}: ${level.label}, ${level.effort} (Alt ${shortcut})`
-                            : `${name} (Alt ${shortcut})`}
-                      onClick={() => requestModelProfile(profile)}
-                      className={clsx(
-                        '-ml-px border border-slate-700 px-3 py-1.5 text-xs first:ml-0 first:rounded-l-lg last:rounded-r-lg disabled:opacity-50',
-                        activeModelProfile === profile && currentProfileMatchesVisibleModel
-                          ? 'bg-sky-500/20 text-sky-100'
-                          : modelProfileRequest?.profile === profile
-                            ? 'bg-amber-500/15 text-amber-100'
-                            : 'bg-slate-950 text-slate-300 hover:bg-slate-800',
-                      )}
-                    >
-                      {shortcut}
-                    </button>
-                  );
-                })}
-              </div>
+              {profileButtons}
             </div>
           )}
-          {(!mobileCollapsible || mobileInputPanel === 'controls') && <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+          {mobileCollapsible && mobileInputPanel === 'controls' && <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-300">
             <label htmlFor="thinking-effort">Thinking level</label>
-            <select id="thinking-effort" value={chosenEffort ?? ''} disabled={effortBusy} onChange={event => { if (event.target.value) void changeThinkingEffort(event.target.value); }} className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5">
-              <option value="" disabled>Profile default</option>
-              {(provider === 'codex' ? ['low', 'medium', 'high', 'xhigh', 'ultra'] : provider === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'xhigh']).map(effort => <option key={effort} value={effort}>{effort}</option>)}
-            </select>
-            <span className="text-slate-500">{provider === 'claude' ? 'Stays selected until changed. Claude applies it on the next turn.' : 'Stays selected until changed. A model call already underway keeps its setting.'}</span>
+            {thinkingSelect}
+            <span className="text-slate-500">{thinkingHint}</span>
             {effortError && <span role="alert" className="text-rose-300">{effortError}</span>}
           </div>}
           {(!mobileCollapsible || mobileInputPanel === 'reply') && clipboardImages.items.length > 0 && (
@@ -714,7 +769,7 @@ function SessionComposer({
           )}
           {(clipboardImages.error || imageSubmitError) && <div role="alert" className="mb-2 text-xs text-red-300">{clipboardImages.error ?? imageSubmitError}</div>}
           {agentReferenceError && <div role="alert" className="mb-2 text-xs text-red-300">{agentReferenceError}</div>}
-          {(!mobileCollapsible || mobileInputPanel === 'reply') && <div className={mobileCollapsible ? 'flex items-end gap-2' : undefined}>
+          {(!mobileCollapsible || mobileInputPanel === 'reply') && <div className={mobileCollapsible ? 'flex items-end gap-2' : 'flex items-start gap-2'}>
           <textarea
             aria-label="Message"
             placeholder={mobileCollapsible ? 'Message the agent…' : undefined}
@@ -794,51 +849,33 @@ function SessionComposer({
             style={{ height: `${mobileCollapsible ? mobileInputHeight : bridgeHeight}px` }}
             className={clsx(
               'w-full resize-none overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3 font-mono text-sm text-slate-100 outline-none transition focus:border-sky-400',
-              mobileCollapsible && 'min-w-0 flex-1 !rounded-xl !px-3 !py-2 !font-sans !text-base',
+              'min-w-0 flex-1',
+              mobileCollapsible && '!rounded-xl !px-3 !py-2 !font-sans !text-base',
               agentDragOver && 'ring-2 ring-sky-400',
             )}
           />
           {mobileCollapsible && <button type="button" aria-label="Send message" disabled={bridgeBusy || !canSend} onPointerDown={event => event.preventDefault()} onClick={() => { void sendMessage(); }} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-slate-950 disabled:opacity-40"><Send className="h-5 w-5" /></button>}
           {mobileCollapsible && stopButton}
           {mobileCollapsible && <button type="button" aria-label="Close input" onClick={onCloseMobileInput} className="flex h-11 w-8 shrink-0 items-center justify-center text-slate-400"><ChevronDown className="h-5 w-5" /></button>}
+          {!mobileCollapsible && <div className="flex shrink-0 flex-col items-center gap-2">
+            <button
+              type="button"
+              aria-label="Send message"
+              disabled={bridgeBusy || !canSend}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => {
+                void sendMessage();
+                captureRef.current?.focus({ preventScroll: true });
+              }}
+              className="h-9 rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Send
+            </button>
+            {copyButton}
           </div>}
-          {(!mobileCollapsible || mobileInputPanel === 'controls') && (
-            <div className={clsx("mt-3 flex flex-wrap gap-2", mobileCollapsible && "order-first")}>
-              {!mobileCollapsible && (
-                <button
-                  type="button"
-                  aria-label="Send message"
-                  disabled={bridgeBusy || !canSend}
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    void sendMessage();
-                    captureRef.current?.focus({ preventScroll: true });
-                  }}
-                  className="rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  Send
-                </button>
-              )}
-              <button
-                type="button"
-                aria-label="Copy latest assistant message"
-                title={copyingLastMessage ? 'Loading latest assistant message…' : 'Copy latest assistant message'}
-                disabled={copyingLastMessage}
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  void handleCopyLatestAssistantMessage();
-                }}
-                className={clsx(
-                  'inline-flex h-9 w-9 items-center justify-center rounded-xl border transition',
-                  copiedLastMessage
-                    ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
-                    : 'border-slate-700 text-slate-300 hover:border-slate-500 hover:bg-slate-800',
-                  copyingLastMessage && 'cursor-not-allowed opacity-60',
-                )}
-                >
-                  {copiedLastMessage ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                </button>
-            </div>
+          </div>}
+          {mobileCollapsible && mobileInputPanel === 'controls' && (
+            <div className="order-first mt-3 flex flex-wrap gap-2">{copyButton}</div>
           )}
         </div>
       )}

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BoundSession, ConversationSummary, NormalizedMessage, ProjectSummary, SessionKeystrokeRequest } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
@@ -25,12 +26,7 @@ async function openMobile(page: Page, delivery: 'accepted' | 'rejected' | 'queue
   const projects: ProjectSummary[] = ['demo', 'empty'].map(slug => ({
     slug, directoryName: slug, displayName: slug === 'demo' ? 'Demo project' : 'Empty project',
     path: `/fixture/${slug}`, tags: [], allowedLocalhostPorts: [],
-    providers: {
-      codex: { id: 'codex', label: 'Codex', conversations: slug === 'demo' ? chats : [] },
-      claude: { id: 'claude', label: 'Claude', conversations: [] },
-      grok: { id: 'grok', label: 'Grok', conversations: [] },
-      vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-    },
+    providers: fixtureProviders({ codex: slug === 'demo' ? chats : [] }),
   }));
   const messages: NormalizedMessage[] = Array.from({ length: 30 }, (_, i) => ({
     id: `message-${i}`, role: i % 2 ? 'assistant' : 'user', provider: 'codex', lifecycle: 'durable',
@@ -69,7 +65,7 @@ async function openMobile(page: Page, delivery: 'accepted' | 'rejected' | 'queue
     const body = route.request().postDataJSON() as SessionKeystrokeRequest;
     calls.push(body);
     if (delivery === 'rejected') return route.fulfill({ status: 409, json: { error: 'Fixture rejected the message; the draft is retained.' } });
-    const queuedInput = delivery === 'queued' ? { requestId: body.submissionId!, requestedAt: stamp, text: body.submittedText!, state: 'queued', reason: 'Waiting for input' } : undefined;
+    const queuedInput = delivery === 'queued' ? { requestId: body.submissionId!, requestedAt: stamp, text: body.submittedText!, state: 'queued' as const, reason: 'Waiting for input' } : undefined;
     const session = { ...sessions[0], updatedAt: new Date().toISOString(), ...(queuedInput ? { queuedInputs: [queuedInput] } : {}) };
     sessions[0] = session;
     return route.fulfill({ json: { session, queuedInput } });

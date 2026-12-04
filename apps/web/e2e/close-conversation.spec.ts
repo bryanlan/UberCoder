@@ -9,6 +9,7 @@ import { RealtimeEventBus } from '../../server/src/realtime/event-bus.js';
 import { TransportPluginRegistry } from '../../server/src/providers/transport/registry.js';
 import { createRecoveryManager, project as fixtureProject, provider as fixtureProvider } from '../../server/test/helpers/session-fixtures.js';
 import { FakeTransportPlugin } from '../../server/test/helpers/structured-fixtures.js';
+import { fixtureProviders } from './fixtures';
 
 async function openChat(page: Page, provider: ProviderId, kind: ConversationKind = 'history') {
   const stamp = new Date().toISOString();
@@ -24,12 +25,7 @@ async function openChat(page: Page, provider: ProviderId, kind: ConversationKind
   };
   const project: ProjectSummary = {
     slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [],
-    providers: {
-      codex: { id: 'codex', label: 'Codex', conversations: provider === 'codex' ? [conversation] : [] },
-      claude: { id: 'claude', label: 'Claude', conversations: provider === 'claude' ? [conversation] : [] },
-      grok: { id: 'grok', label: 'Grok', conversations: [] },
-      vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-    },
+    providers: fixtureProviders({ codex: provider === 'codex' ? [conversation] : [], claude: provider === 'claude' ? [conversation] : [] }),
   };
   const calls = { releases: 0, binds: 0 };
   await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: true, csrfToken: 'fixture-only' } }));

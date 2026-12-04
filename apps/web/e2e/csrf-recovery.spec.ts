@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BoundSession, ConversationSummary, ProjectSummary, ProviderId, SessionKeystrokeRequest } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 type Outcome = 'recovered' | 'rejected-again' | 'refresh-failed' | 'sign-in';
 
@@ -8,7 +9,7 @@ async function openConversation(page: Page, provider: ProviderId, outcome: Outco
   const session: BoundSession = {
     id: 'csrf-fixture', provider, projectSlug: 'demo', conversationRef: 'c1',
     status: 'bound', shouldRestore: true,
-    startedAt: stamp, updatedAt: stamp, isWorking: false,
+    startedAt: stamp, updatedAt: stamp, lastResponseAt: stamp, isWorking: false,
   };
   const conversation: ConversationSummary = {
     ref: 'c1', provider, projectSlug: 'demo', kind: 'history', title: 'CSRF recovery',
@@ -16,12 +17,7 @@ async function openConversation(page: Page, provider: ProviderId, outcome: Outco
   };
   const project: ProjectSummary = {
     slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [],
-    providers: {
-      codex: { id: 'codex', label: 'Codex', conversations: provider === 'codex' ? [conversation] : [] },
-      claude: { id: 'claude', label: 'Claude', conversations: provider === 'claude' ? [conversation] : [] },
-      grok: { id: 'grok', label: 'Grok', conversations: [] },
-      vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-    },
+    providers: fixtureProviders({ codex: provider === 'codex' ? [conversation] : [], claude: provider === 'claude' ? [conversation] : [] }),
   };
   const calls = { auth: 0, initialAuthReads: 0, navigations: 0, delivered: 0, input: [] as { token?: string; body: SessionKeystrokeRequest }[] };
   let recovering = false;

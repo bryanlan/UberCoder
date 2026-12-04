@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BoundSession, ConversationSummary, ProjectSummary, StartConversationResponse } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 const stamp = new Date().toISOString();
 const warning = 'Routing was unavailable, so Codex at Medium took this chat.';
@@ -16,12 +17,7 @@ function fixtures(started: boolean) {
   };
   const project: ProjectSummary = {
     slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [],
-    providers: {
-      codex: { id: 'codex', label: 'Codex', conversations: [] },
-      claude: { id: 'claude', label: 'Claude', conversations: [] },
-      grok: { id: 'grok', label: 'Grok', conversations: started ? [conversation] : [] },
-      vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-    },
+    providers: fixtureProviders({ grok: started ? [conversation] : [] }),
   };
   return { session, conversation, project };
 }

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import type { ImageAttachment, NormalizedMessage, ProviderId, SessionKeystrokeRequest } from '@agent-console/shared';
+import type { ConversationSummary, ImageAttachment, NormalizedMessage, ProviderId, SessionKeystrokeRequest } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 const image: ImageAttachment = {
   id: '8299dab4-7c25-4245-a7dd-859945e63d51', mediaType: 'image/png', name: 'Pasted image.png',
@@ -11,7 +12,7 @@ for (const provider of ['claude', 'codex'] as const satisfies readonly ProviderI
   test(`${provider} clipboard image survives rejection and reloads in history`, async ({ page }) => {
     const timestamp = new Date().toISOString();
     const session = { id: 'image-session', provider, projectSlug: 'demo', conversationRef: 'image-chat', status: 'bound', startedAt: timestamp, updatedAt: timestamp, shouldRestore: true };
-    const conversation = { ref: 'image-chat', provider, projectSlug: 'demo', kind: 'history', title: 'Image fixture', updatedAt: timestamp, isBound: true, boundSessionId: session.id, degraded: false };
+    const conversation: ConversationSummary = { ref: 'image-chat', provider, projectSlug: 'demo', kind: 'history', title: 'Image fixture', updatedAt: timestamp, isBound: true, boundSessionId: session.id, degraded: false };
     const messages: NormalizedMessage[] = [];
     const submissions: SessionKeystrokeRequest[] = [];
     let uploads = 0;
@@ -21,12 +22,7 @@ for (const provider of ['claude', 'codex'] as const satisfies readonly ProviderI
     await page.route('**/api/settings/ui-preferences', route => route.fulfill({ json: { recentActivitySortEnabled: true, manualProjectOrder: [] } }));
     await page.route('**/api/assignment-activity**', route => route.fulfill({ status: 404, json: {} }));
     await page.route('**/api/projects/tree', route => route.fulfill({ json: {
-      projects: [{ slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [], providers: {
-        codex: { id: 'codex', label: 'Codex', conversations: provider === 'codex' ? [conversation] : [] },
-        claude: { id: 'claude', label: 'Claude', conversations: provider === 'claude' ? [conversation] : [] },
-        grok: { id: 'grok', label: 'Grok', conversations: [] },
-        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-      } }], boundSessions: [session],
+      projects: [{ slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [], providers: fixtureProviders({ codex: provider === 'codex' ? [conversation] : [], claude: provider === 'claude' ? [conversation] : [] }) }], boundSessions: [session],
     } }));
     await page.route(`**/api/conversations/demo/${provider}/image-chat/messages**`, route => route.fulfill({ json: { conversation, boundSession: session, messages, messagePage: { hasOlder: false, total: messages.length } } }));
     await page.route('**/api/sessions/image-session/screen**', route => route.fulfill({ json: { session, screen: { capturedAt: timestamp, status: provider === 'codex' ? 'Codex idle' : 'Claude idle' } } }));

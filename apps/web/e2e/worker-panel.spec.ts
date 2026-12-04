@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { WorkerPanelSnapshot } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 const snapshot: WorkerPanelSnapshot = {
   enabled: true, trackingEnabled: true, pauseReason: null, snapshotAt: '2026-10-12T12:00:00Z', generating: false, error: null, workingCount: 2,
@@ -29,10 +30,8 @@ async function openConsole(page: Page, data = snapshot, openingTexts: Record<str
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { authenticated: true, csrfToken: 'fixture' } }));
   await page.route('**/api/projects/tree', (route) => route.fulfill({ json: { projects: data.workers.map((worker) => ({
     slug: worker.projectSlug, directoryName: worker.projectSlug, displayName: worker.projectName, path: `/tmp/${worker.projectSlug}`,
-    tags: [], allowedLocalhostPorts: [], providers: Object.fromEntries(['codex', 'claude', 'grok', 'vibe'].map((provider) => [provider, {
-      id: provider, label: provider, conversations: worker.provider === provider ? [{ ref: worker.conversationRef, title: worker.title,
-        provider, projectSlug: worker.projectSlug, kind: 'history', isBound: true, degraded: false, updatedAt: new Date().toISOString() }] : [],
-    }])) })) , boundSessions: [] } }));
+    tags: [], allowedLocalhostPorts: [], providers: fixtureProviders({ [worker.provider]: [{ ref: worker.conversationRef, title: worker.title,
+      provider: worker.provider, projectSlug: worker.projectSlug, kind: 'history', isBound: true, degraded: false, updatedAt: new Date().toISOString() }] }) })), boundSessions: [] } }));
   await page.route('**/api/settings/ui-preferences', (route) => route.fulfill({ json: { recentActivitySortEnabled: false, manualProjectOrder: [] } }));
   await page.route('**/api/settings/network', (route) => route.fulfill({ json: {} }));
   await page.route('**/api/workers', (route) => route.fulfill({ json: data }));

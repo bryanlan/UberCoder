@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BoundSession, ConversationSummary, ProjectSummary, TreeResponse } from '@agent-console/shared';
+import { fixtureProviders } from './fixtures';
 
 async function openConsole(page: Page): Promise<void> {
   const conversation: ConversationSummary = {
@@ -8,12 +9,7 @@ async function openConsole(page: Page): Promise<void> {
   };
   const project: ProjectSummary = {
     slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [],
-    providers: {
-      codex: { id: 'codex', label: 'Codex', conversations: [conversation] },
-      claude: { id: 'claude', label: 'Claude', conversations: [] },
-      grok: { id: 'grok', label: 'Grok', conversations: [] },
-      vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-    },
+    providers: fixtureProviders({ codex: [conversation] }),
   };
   await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: true, csrfToken: 'fixture-only' } }));
   await page.route('**/api/projects/tree', route => route.fulfill({ json: { projects: [project], boundSessions: [{ id: 'c1', provider: 'codex', projectSlug: 'demo', conversationRef: 'c1', status: 'bound', startedAt: conversation.updatedAt, updatedAt: conversation.updatedAt, lastResponseAt: conversation.updatedAt }] } }));
@@ -122,20 +118,16 @@ test(`chat filters match status, persist, and stay exclusive at ${width}px`, asy
     { ref: 'History chat' },
   ];
   const tree: TreeResponse = {
+    structuredProviders: ['codex'],
     projects: [{
       slug: 'demo', directoryName: 'demo', displayName: 'Demo', path: '/tmp/demo', tags: [], allowedLocalhostPorts: [],
-      providers: {
-        codex: { id: 'codex', label: 'Codex', conversations: cases.filter(item => item.ref !== 'Yellow chat').map(({ ref, session }) => ({
+      providers: fixtureProviders({ codex: cases.filter(item => item.ref !== 'Yellow chat').map(({ ref, session }) => ({
           ref, provider: 'codex', projectSlug: 'demo', kind: 'history', title: ref,
           updatedAt: ago(0), isBound: Boolean(session), degraded: false,
-        })) },
-        claude: { id: 'claude', label: 'Claude', conversations: [{
+        })), claude: [{
           ref: 'Yellow chat', provider: 'claude', projectSlug: 'demo', kind: 'history', title: 'Yellow chat',
           updatedAt: ago(0), isBound: true, degraded: false,
-        }] },
-        grok: { id: 'grok', label: 'Grok', conversations: [] },
-        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-      },
+        }] }),
     }],
     boundSessions: cases.flatMap(({ ref, session }) => session ? [{
       id: ref, provider: ref === 'Yellow chat' ? 'claude' : 'codex', projectSlug: 'demo', conversationRef: ref,
