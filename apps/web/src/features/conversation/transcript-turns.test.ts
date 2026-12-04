@@ -68,3 +68,26 @@ it('renders Claude compaction as a separate green tag with the preceding chat pr
   expect(screen.getAllByText('You')).toHaveLength(2);
   expect(screen.queryByText('Status')).not.toBeInTheDocument();
 });
+
+it('renders markdown tables inside assistant transcript turns', () => {
+  const turns = groupTranscriptTurns([
+    message({
+      id: 'table-msg',
+      role: 'assistant',
+      text: [
+        'Fee comparison:',
+        '| Advisor | Fee |',
+        '|---|---:|',
+        '| Waltium C1 | $3,000 |',
+        '| Vanguard | $600 |',
+      ].join('\n'),
+    }),
+  ]);
+  render(createElement(TranscriptDocumentTurn, { turn: turns[0]! }));
+  expect(screen.getByText('Fee comparison:')).toBeVisible();
+  expect(screen.getByRole('table')).toBeVisible();
+  expect(screen.getByRole('columnheader', { name: 'Advisor' })).toHaveClass('text-left');
+  expect(screen.getByRole('columnheader', { name: 'Fee' })).toHaveClass('text-right');
+  expect(screen.getByRole('cell', { name: 'Waltium C1' })).toBeVisible();
+  expect(screen.getByRole('cell', { name: '$3,000' })).toHaveClass('text-right');
+});
