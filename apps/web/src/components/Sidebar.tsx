@@ -1021,7 +1021,7 @@ export function Sidebar({
         isMobile ? 'absolute inset-0 z-40 w-full' : 'fixed inset-y-0 left-0 z-30 max-w-[88vw] shrink-0 overflow-hidden backdrop-blur lg:relative lg:inset-y-auto lg:left-auto lg:z-0 lg:max-w-none',
         resizing ? 'transition-none' : 'transition-[transform,width,border-color]',
         isMobile ? (open ? 'translate-x-0' : '-translate-x-full') : open
-          ? 'w-[22rem] translate-x-0 border-r border-slate-800 lg:w-[var(--sidebar-width)]'
+          ? 'w-[22rem] translate-x-0 border-r border-slate-800 lg:w-[var(--sidebar-width)] lg:overflow-visible'
           : 'w-[22rem] -translate-x-full border-r border-slate-800 lg:w-0 lg:translate-x-0 lg:border-r-0',
       )}>
         <div className={clsx("flex h-full min-h-0 flex-col", isMobile ? "w-full bg-slate-950" : "w-[22rem] max-w-[88vw] bg-slate-950/95 lg:w-[var(--sidebar-width)] lg:max-w-none")}>
@@ -1220,7 +1220,7 @@ export function Sidebar({
           {...separatorProps}
           title="Drag to resize; double-click to reset"
           className={clsx(
-            'absolute inset-y-0 right-0 z-40 hidden w-2 cursor-col-resize touch-none select-none border-r-2 border-transparent transition-colors hover:border-sky-400 focus-visible:border-sky-400 focus-visible:outline-none lg:block',
+            'absolute inset-y-0 -right-2 z-40 hidden w-2 cursor-col-resize touch-none select-none border-l-2 border-transparent transition-colors hover:border-sky-400 focus-visible:border-sky-400 focus-visible:outline-none lg:block',
             resizing && 'border-sky-400',
           )}
         />}
