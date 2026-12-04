@@ -1,8 +1,9 @@
 // Reads Antigravity's on-disk conversation metadata and JSONL transcripts without starting `agy`.
 //
 // Layout under `<discoveryRoot>` (default `~/.gemini/antigravity-cli`):
-//   cache/conversation_metadata.json                       — titles, WorkspaceURIs, UpdatedAt, is_internal
-//   brain/<sessionId>/.system_generated/logs/transcript.jsonl — step records (USER_INPUT, PLANNER_RESPONSE, etc.)
+//   cache/conversation_metadata.json                            — titles, WorkspaceURIs, UpdatedAt, is_internal
+//   brain/<sessionId>/.system_generated/logs/transcript_full.jsonl — untruncated step records (preferred)
+//   brain/<sessionId>/.system_generated/logs/transcript.jsonl      — compact step records where long fields contain `<truncated N bytes>` (fallback)
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -50,11 +51,55 @@ export function antigravityBrainRoot(discoveryRoot: string): string {
   return path.join(discoveryRoot, 'brain');
 }
 
+export const ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME = 'transcript_full.jsonl';
+export const ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME = 'transcript.jsonl';
+
 export function antigravityTranscriptPath(discoveryRoot: string, sessionId: string): string {
-  return path.join(discoveryRoot, 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+  return path.join(discoveryRoot, 'brain', sessionId, '.system_generated', 'logs', ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME);
 }
 
-/** Infer `<discoveryRoot>` from `<discoveryRoot>/brain/<sessionId>/.system_generated/logs/transcript.jsonl`. */
+export function antigravityCompactTranscriptPath(discoveryRoot: string, sessionId: string): string {
+  return path.join(discoveryRoot, 'brain', sessionId, '.system_generated', 'logs', ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME);
+}
+
+function statFileSyncSafe(filePath: string): fs.Stats | undefined {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() ? stat : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves an Antigravity transcript path to `transcript_full.jsonl` whenever an untruncated sibling is available,
+ * falling back to `transcript.jsonl` only when the full file is absent (or empty while the compact file has data).
+ */
+export function resolveAntigravityTranscriptPath(transcriptPath: string): string {
+  const base = path.basename(transcriptPath);
+  if (base === ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME) {
+    const fullPath = path.join(path.dirname(transcriptPath), ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME);
+    const fullStat = statFileSyncSafe(fullPath);
+    if (fullStat) {
+      if (fullStat.size > 0) return fullPath;
+      const compactStat = statFileSyncSafe(transcriptPath);
+      if (!compactStat || compactStat.size === 0) return fullPath;
+    }
+    return transcriptPath;
+  }
+  if (base === ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME) {
+    const fullStat = statFileSyncSafe(transcriptPath);
+    if (!fullStat || fullStat.size === 0) {
+      const compactPath = path.join(path.dirname(transcriptPath), ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME);
+      const compactStat = statFileSyncSafe(compactPath);
+      if (compactStat && (!fullStat || compactStat.size > 0)) return compactPath;
+    }
+    return transcriptPath;
+  }
+  return transcriptPath;
+}
+
+/** Infer `<discoveryRoot>` from `<discoveryRoot>/brain/<sessionId>/.system_generated/logs/<transcript*.jsonl>`. */
 export function discoveryRootFromTranscriptPath(transcriptPath: string): string | undefined {
   const logsDir = path.dirname(transcriptPath);
   const sysDir = path.dirname(logsDir);
@@ -179,12 +224,14 @@ function parseJsonlSteps(filePath: string): AntigravityReadResult<Record<string,
 export function readAntigravityHistory(
   transcriptPath: string,
   meta?: AntigravityConversationMeta,
+  options?: { resolved?: boolean },
 ): AntigravityReadResult<AntigravityHistory> {
-  const parsed = parseJsonlSteps(transcriptPath);
+  const actualPath = options?.resolved ? transcriptPath : resolveAntigravityTranscriptPath(transcriptPath);
+  const parsed = parseJsonlSteps(actualPath);
   if (!parsed.ok) return parsed;
   let fallbackTime = meta?.updatedAt ?? new Date(0).toISOString();
   try {
-    fallbackTime = fs.statSync(transcriptPath).mtime.toISOString();
+    fallbackTime = fs.statSync(actualPath).mtime.toISOString();
   } catch { /* keep metadata fallback */ }
 
   const messages: AntigravityStoredMessage[] = [];
@@ -226,9 +273,9 @@ export function readAntigravityHistory(
   };
 }
 
-/** Reads the highest `step_index` currently in `transcript.jsonl`, before a new turn is sent. */
+/** Reads the highest `step_index` currently in the Antigravity transcript, before a new turn is sent. */
 export function readAntigravityTurnBaseline(transcriptPath: string): { lastStepIndex?: number } {
-  const parsed = parseJsonlSteps(transcriptPath);
+  const parsed = parseJsonlSteps(resolveAntigravityTranscriptPath(transcriptPath));
   if (!parsed.ok || parsed.value.length === 0) return {};
   let maxIndex = -1;
   for (const step of parsed.value) {
@@ -247,7 +294,7 @@ export function antigravityTurnSettled(
   transcriptPath: string,
   baseline: { lastStepIndex?: number },
 ): 'finished' | 'running' | 'unknown' {
-  const parsed = parseJsonlSteps(transcriptPath);
+  const parsed = parseJsonlSteps(resolveAntigravityTranscriptPath(transcriptPath));
   if (!parsed.ok) return 'unknown';
   const threshold = baseline.lastStepIndex ?? -1;
   const newer = parsed.value.filter(step => typeof step.step_index === 'number' && step.step_index > threshold);

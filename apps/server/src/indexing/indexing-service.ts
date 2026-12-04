@@ -6,7 +6,7 @@ import type { ConfigService, MergedProviderSettings } from '../config/service.js
 import { AppDatabase, pickPreferredConversation, type ConversationSearchIndexChunk, type ConversationSearchStateRow } from '../db/database.js';
 import { listFilesRecursive, pathExists, statFileSafe } from '../providers/file-utils.js';
 import { buildSyntheticConversationFromSession } from '../lib/conversation-summary.js';
-import { loadProviderConversationFromSummary } from '../lib/provider-conversation-cache.js';
+import { loadProviderConversationFromSummary, resolveProviderTranscriptPath } from '../lib/provider-conversation-cache.js';
 import { nowIso } from '../lib/time.js';
 import { ProjectService, type ActiveProject } from '../projects/project-service.js';
 import { ProviderRegistry } from '../providers/registry.js';
@@ -566,11 +566,14 @@ export class IndexingService {
     indexed: ConversationSearchStateRow | undefined,
     hasCurrentParserVersion: boolean,
   ): Promise<SearchUpdate | 'unchanged' | 'failed'> {
-    const stat = summary.transcriptPath ? await statFileSafe(summary.transcriptPath) : undefined;
+    const effectivePath = summary.transcriptPath
+      ? resolveProviderTranscriptPath(summary.provider, summary.transcriptPath)
+      : undefined;
+    const stat = effectivePath ? await statFileSafe(effectivePath) : undefined;
     if (
       hasCurrentParserVersion
       && indexed
-      && indexed.transcriptPath === summary.transcriptPath
+      && indexed.transcriptPath === effectivePath
       && stat
       && indexed.size === stat.size
       && indexed.mtimeMs === stat.mtimeMs
@@ -581,6 +584,10 @@ export class IndexingService {
       const conversation = await loadProviderConversationFromSummary(summary)
         ?? await provider.getConversation(project, summary.ref, settings);
       if (!conversation) return 'failed';
+      const statePath = conversation.summary.transcriptPath ?? effectivePath;
+      const stateStat = statePath && statePath !== effectivePath
+        ? await statFileSafe(statePath)
+        : stat;
       return {
         chunks: buildConversationSearchChunks({
           project,
@@ -592,7 +599,7 @@ export class IndexingService {
           },
           messages: conversation.messages,
         }),
-        state: { transcriptPath: summary.transcriptPath, size: stat?.size, mtimeMs: stat?.mtimeMs },
+        state: { transcriptPath: statePath, size: stateStat?.size, mtimeMs: stateStat?.mtimeMs },
       };
     } catch {
       return 'failed';

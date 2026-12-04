@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
-import { LARGE_TRANSCRIPT_STALE_THRESHOLD_BYTES, type ConversationSummary } from '@agent-console/shared';
+import { LARGE_TRANSCRIPT_STALE_THRESHOLD_BYTES, type ConversationSummary, type ProviderId } from '@agent-console/shared';
 import { parseClaudeConversationFile } from '../providers/transcripts/claude.js';
 import { parseCodexConversationFile } from '../providers/transcripts/codex.js';
 import { parseGrokConversationFile } from '../providers/transcripts/grok.js';
 import { parseVibeConversationFile } from '../providers/transcripts/vibe.js';
 import { parseAntigravityConversationFile } from '../providers/transcripts/antigravity.js';
+import { resolveAntigravityTranscriptPath } from '../providers/antigravity-store.js';
 import type { ProviderConversation } from '../providers/types.js';
 
 interface CachedProviderConversation {
@@ -67,24 +68,24 @@ interface LoadProviderConversationOptions {
   allowStaleWhileChanging?: boolean;
 }
 
-function cacheKey(summary: ConversationSummary): string | undefined {
-  if (!summary.transcriptPath) {
-    return undefined;
-  }
+export function resolveProviderTranscriptPath(provider: ProviderId, transcriptPath: string): string {
+  return provider === 'antigravity' ? resolveAntigravityTranscriptPath(transcriptPath) : transcriptPath;
+}
 
-  return `${summary.provider}:${summary.projectSlug}:${summary.ref}:${summary.transcriptPath}`;
+function cacheKey(summary: ConversationSummary, transcriptPath: string): string {
+  return `${summary.provider}:${summary.projectSlug}:${summary.ref}:${transcriptPath}`;
 }
 
 export async function loadProviderConversationFromSummary(
   summary: ConversationSummary,
   options: LoadProviderConversationOptions = {},
 ): Promise<ProviderConversation | null> {
-  const key = cacheKey(summary);
-  if (!key || !summary.transcriptPath) {
+  if (!summary.transcriptPath) {
     return null;
   }
 
-  const transcriptPath = summary.transcriptPath;
+  const transcriptPath = resolveProviderTranscriptPath(summary.provider, summary.transcriptPath);
+  const key = cacheKey(summary, transcriptPath);
   try {
     const stat = await fs.stat(transcriptPath);
     const identity = `${stat.dev}:${stat.ino}`;

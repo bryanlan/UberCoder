@@ -31,7 +31,7 @@ export interface AntigravityTurnRecord {
   turnId: string;
   requestId: number;
   startedAt: string;
-  /** Highest `step_index` in `transcript.jsonl` before this prompt was written. */
+  /** Highest `step_index` in the Antigravity transcript before this prompt was written. */
   lastStepIndex?: number;
 }
 

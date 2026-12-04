@@ -11,20 +11,23 @@ import {
   discoveryRootFromTranscriptPath,
   readAntigravityHistory,
   readAntigravityMetadataMap,
+  resolveAntigravityTranscriptPath,
   type AntigravityConversationMeta,
 } from '../antigravity-store.js';
 
 /**
- * One past Antigravity conversation. `filePath` is `brain/<sessionId>/.system_generated/logs/transcript.jsonl`.
+ * One past Antigravity conversation. `filePath` is `brain/<sessionId>/.system_generated/logs/transcript_full.jsonl`
+ * (or `transcript.jsonl`, which upgrades to sibling `transcript_full.jsonl` when available).
  * Metadata (title and workspace URIs) comes from `<discoveryRoot>/cache/conversation_metadata.json`.
  */
 export async function parseAntigravityConversationFile(
   input: TranscriptParseInput,
   metaOverride?: AntigravityConversationMeta,
 ): Promise<ParsedTranscript> {
-  const discoveryRoot = discoveryRootFromTranscriptPath(input.filePath);
+  const filePath = resolveAntigravityTranscriptPath(input.filePath);
+  const discoveryRoot = discoveryRootFromTranscriptPath(filePath);
   const meta = metaOverride ?? (discoveryRoot ? readAntigravityMetadataMap(discoveryRoot).get(input.conversationRef) : undefined);
-  const read = readAntigravityHistory(input.filePath, meta);
+  const read = readAntigravityHistory(filePath, meta, { resolved: true });
   if (!read.ok) throw new AntigravityStoreFormatError(read.reason);
 
   const messages: NormalizedMessage[] = [];
@@ -34,7 +37,7 @@ export async function parseAntigravityConversationFile(
     const wakeStatus = message.role === 'user' ? coordinationWakeStatus(text) : undefined;
     const agentLaunch = message.role === 'user' && isAgentLaunchPrompt(text);
     messages.push({
-      id: stableTextHash(`${input.provider}:${input.conversationRef}:${input.filePath}:${index}:${message.role}:${text}`),
+      id: stableTextHash(`${input.provider}:${input.conversationRef}:${filePath}:${index}:${message.role}:${text}`),
       provider: input.provider,
       role: wakeStatus || agentLaunch ? 'status' : message.role,
       lifecycle: 'durable',
@@ -49,6 +52,7 @@ export async function parseAntigravityConversationFile(
   const projectPaths = new Set<string>(read.value.workspacePaths.map(p => path.resolve(p)));
   return buildParsedTranscript({
     ...input,
+    filePath,
     fallbackTime: read.value.updatedAt ?? messages[0]?.timestamp ?? new Date(0).toISOString(),
     messages,
     projectPaths,

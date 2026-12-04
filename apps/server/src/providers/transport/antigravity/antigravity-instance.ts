@@ -42,7 +42,7 @@ import {
   asString,
   isRecord,
 } from '../acp/index.js';
-import { antigravityTranscriptPath, antigravityTurnSettled } from '../../antigravity-store.js';
+import { antigravityTranscriptPath, antigravityTurnSettled, resolveAntigravityTranscriptPath } from '../../antigravity-store.js';
 import {
   ANTIGRAVITY_QUOTA_COMMAND,
   ANTIGRAVITY_QUOTA_LIMITED_ARGS,
@@ -264,7 +264,7 @@ export class AntigravityInstance implements TransportInstance {
   }
 
   private transcriptFor(env: Record<string, string>, sessionId: string): string {
-    return antigravityTranscriptPath(this.dataDir(env), sessionId);
+    return resolveAntigravityTranscriptPath(antigravityTranscriptPath(this.dataDir(env), sessionId));
   }
 
   private readLaunchRecord(conversationId: string, sessionId: string): { argv: string[] } | undefined {

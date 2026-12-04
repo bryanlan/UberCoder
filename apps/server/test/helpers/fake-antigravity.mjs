@@ -40,15 +40,21 @@ function configOptions(session) {
   ];
 }
 
-function transcriptPath(sessionId) {
-  return path.join(dataDir, 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+function transcriptPaths(sessionId) {
+  const logsDir = path.join(dataDir, 'brain', sessionId, '.system_generated', 'logs');
+  return {
+    compact: path.join(logsDir, 'transcript.jsonl'),
+    full: path.join(logsDir, 'transcript_full.jsonl'),
+  };
 }
 
 function appendStep(session, step) {
-  const file = transcriptPath(session.id);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const files = transcriptPaths(session.id);
+  fs.mkdirSync(path.dirname(files.full), { recursive: true });
   const record = { step_index: session.nextStep++, status: 'DONE', created_at: new Date().toISOString(), ...step };
-  fs.appendFileSync(file, `${JSON.stringify(record)}\n`);
+  const line = `${JSON.stringify(record)}\n`;
+  fs.appendFileSync(files.compact, line);
+  fs.appendFileSync(files.full, line);
   const metaPath = path.join(dataDir, 'cache', 'conversation_metadata.json');
   fs.mkdirSync(path.dirname(metaPath), { recursive: true });
   let existing = { conversations: {} };
@@ -143,8 +149,8 @@ rl.on('line', (line) => {
       break;
     }
     case 'session/load': {
-      const file = transcriptPath(params.sessionId);
-      if (!fs.existsSync(file)) { fail(id, -32602, 'session not found'); break; }
+      const files = transcriptPaths(params.sessionId);
+      if (!fs.existsSync(files.full) && !fs.existsSync(files.compact)) { fail(id, -32602, 'session not found'); break; }
       const session = resident.get(params.sessionId) ?? { id: params.sessionId, model: 'gemini-4-neon', thinking: 'high', mode: 'default', cwd: params.cwd, title: 'Fake AGY', working: false, nextStep: 10 };
       resident.set(params.sessionId, session);
       chunk(session.id, 'agent_message_chunk', 'replayed reply');

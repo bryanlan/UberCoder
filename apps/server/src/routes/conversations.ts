@@ -12,7 +12,7 @@ import {
 } from '@agent-console/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { AppDatabase } from '../db/database.js';
-import { loadProviderConversationFromSummary } from '../lib/provider-conversation-cache.js';
+import { loadProviderConversationFromSummary, resolveProviderTranscriptPath } from '../lib/provider-conversation-cache.js';
 import { buildSyntheticConversationFromSession } from '../lib/conversation-summary.js';
 import { ProjectService } from '../projects/project-service.js';
 import { ProviderRegistry } from '../providers/registry.js';
@@ -246,7 +246,7 @@ export async function registerConversationRoutes(
         liveScreen: undefined,
         messagePage: emptyPage.pageInfo,
         transcriptSizeBytes: summary.transcriptPath
-          ? (await statFileSafe(summary.transcriptPath))?.size
+          ? (await statFileSafe(resolveProviderTranscriptPath(providerId, summary.transcriptPath)))?.size
           : undefined,
       };
     }
@@ -265,8 +265,11 @@ export async function registerConversationRoutes(
       const conversation = cachedConversation
         ?? await provider.getConversation(project, resolvedConversationRef, providerSettings);
       if (conversation) {
-        if (!cachedSummary?.transcriptPath && conversation.summary.transcriptPath) {
-          db.conversationIndex.upsert(conversation.summary);
+        if (conversation.summary.transcriptPath && cachedSummary?.transcriptPath !== conversation.summary.transcriptPath) {
+          db.conversationIndex.upsert({
+            ...conversation.summary,
+            title: cachedSummary?.title ?? pendingSummary?.title ?? conversation.summary.title,
+          });
           eventBus.emit({
             type: 'conversation.index-updated', projectSlug, provider: providerId,
             conversationRef: resolvedConversationRef, timestamp: nowIso(),

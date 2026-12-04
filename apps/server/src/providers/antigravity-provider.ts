@@ -12,6 +12,7 @@ import {
   antigravityTranscriptPath,
   AntigravityStoreFormatError,
   readAntigravityMetadataMap,
+  resolveAntigravityTranscriptPath,
   type AntigravityConversationMeta,
 } from './antigravity-store.js';
 
@@ -22,7 +23,8 @@ export interface AntigravityProviderLog {
 /**
  * Past Antigravity conversations are read from `~/.gemini/antigravity-cli` (no `agy` process is needed).
  * Workspace URIs in `cache/conversation_metadata.json` decide which project owns each conversation;
- * messages come from `brain/<sessionId>/.system_generated/logs/transcript.jsonl`.
+ * messages come from `brain/<sessionId>/.system_generated/logs/transcript_full.jsonl` (falling back to
+ * `transcript.jsonl` when the full log is absent or empty).
  */
 export class AntigravityProvider implements ProviderAdapter {
   readonly id = 'antigravity' as const;
@@ -37,6 +39,17 @@ export class AntigravityProvider implements ProviderAdapter {
     };
   }
 
+  private async sessionFileFor(settings: MergedProviderSettings, sessionId: string): Promise<string | undefined> {
+    if (!sessionId || sessionId.startsWith('.') || sessionId.includes('/') || sessionId.includes('\\')) return undefined;
+    const candidate = resolveAntigravityTranscriptPath(antigravityTranscriptPath(settings.discoveryRoot, sessionId));
+    try {
+      const stat = await fs.stat(candidate);
+      return stat.isFile() ? candidate : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async sessionFiles(settings: MergedProviderSettings): Promise<Map<string, string>> {
     const brainRoot = antigravityBrainRoot(settings.discoveryRoot);
     const files = new Map<string, string>();
@@ -49,8 +62,8 @@ export class AntigravityProvider implements ProviderAdapter {
     }
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      const transcript = antigravityTranscriptPath(settings.discoveryRoot, entry.name);
-      if (await pathExists(transcript)) files.set(entry.name, transcript);
+      const transcript = await this.sessionFileFor(settings, entry.name);
+      if (transcript) files.set(entry.name, transcript);
     }
     return files;
   }
@@ -110,7 +123,7 @@ export class AntigravityProvider implements ProviderAdapter {
     conversationRef: string,
     settings: MergedProviderSettings,
   ): Promise<ProviderConversation | null> {
-    const filePath = (await this.sessionFiles(settings)).get(conversationRef);
+    const filePath = await this.sessionFileFor(settings, conversationRef);
     if (!filePath) return null;
     const meta = readAntigravityMetadataMap(settings.discoveryRoot).get(conversationRef);
     if (meta?.isInternal) return null;

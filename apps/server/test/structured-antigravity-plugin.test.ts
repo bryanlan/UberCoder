@@ -91,6 +91,7 @@ describe('Antigravity ACP transport plugin', () => {
     const session = await instance.start({ conversationId: 'conv-1', cwd, policy: POLICY });
     const events = collect(session);
     await waitFor(() => events.some(e => e.type === 'session.state' && e.state === 'ready'));
+    expect(session.transcriptPath?.endsWith('transcript_full.jsonl')).toBe(true);
 
     const { turnId } = await session.sendTurn({ text: 'tool check', model: 'gemini-4-hydrogen', effort: 'medium' });
     await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === turnId && e.status === 'completed'));
@@ -106,6 +107,7 @@ describe('Antigravity ACP transport plugin', () => {
     const resumed = await instance.resume(nativeId, { conversationId: 'conv-1', cwd, policy: POLICY });
     const resumedEvents = collect(resumed);
     await waitFor(() => resumedEvents.some(e => e.type === 'session.state' && e.state === 'ready'));
+    expect(resumed.transcriptPath?.endsWith('transcript_full.jsonl')).toBe(true);
     // Replayed chunks during session/load must not open a turn.
     expect(resumedEvents.some(e => e.type === 'turn.started')).toBe(false);
 

@@ -41,6 +41,7 @@ import { endTmuxSession } from './tmux-row-conversion.js';
 import type { ProjectService } from '../projects/project-service.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { isTreeVisibleBoundSession } from '../lib/bound-session-state.js';
+import { resolveProviderTranscriptPath } from '../lib/provider-conversation-cache.js';
 import { PEER_WAKE_PROMPT, UNATTENDED_CONTINUATION_PROMPT, GRANTED_RESTART_PROMPT, scheduledWakePrompt, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, setPeerWakePaused, peerWakeRestoreKey, peerWakePauseDetailsKey, type PeerWakeAttempt, type WakeBlock, type AutomaticInputPause } from '../coordination/wake.js';
 import { expireMessages, messagePolicy, migrateMessagePolicies } from '../coordination/inbox-policy.js';
 import { alertOverdueAwait, continuationControl, CONTINUATION_DELAYS_MS, pendingContinuation, prepareContinuation, saveContinuation, setContinuation, signalContinuation } from '../coordination/continuation.js';
@@ -3451,12 +3452,14 @@ export class SessionManager {
   private async fillStructuredTranscriptPath(sessionId: string): Promise<void> {
     let session = this.structuredRow(sessionId);
     if (!session || session.conversationRef.startsWith('pending:')) return;
-    if (this.db.conversationIndex.get(session.projectSlug, session.provider, session.conversationRef)?.transcriptPath) return;
-    const transcriptPath = this.structured.transcriptPath(sessionId) ?? await this.structured.refreshTranscriptPath(sessionId);
+    const existingPath = this.db.conversationIndex.get(session.projectSlug, session.provider, session.conversationRef)?.transcriptPath;
+    if (existingPath && resolveProviderTranscriptPath(session.provider, existingPath) === existingPath) return;
+    const rawTranscriptPath = this.structured.transcriptPath(sessionId) ?? await this.structured.refreshTranscriptPath(sessionId) ?? existingPath;
     session = this.structuredRow(sessionId);
-    if (!session || !transcriptPath) return;
+    if (!session || !rawTranscriptPath) return;
+    const transcriptPath = resolveProviderTranscriptPath(session.provider, rawTranscriptPath);
     const indexed = this.db.conversationIndex.get(session.projectSlug, session.provider, session.conversationRef);
-    if (indexed?.transcriptPath) return;
+    if (indexed?.transcriptPath === transcriptPath) return;
     try {
       if (!fs.statSync(transcriptPath).isFile()) return;
     } catch {
@@ -3555,15 +3558,16 @@ export class SessionManager {
       return;
     }
 
-    const transcriptPath = this.db.conversationIndex.get(
+    const storedTranscriptPath = this.db.conversationIndex.get(
       session.projectSlug,
       session.provider,
       session.conversationRef,
     )?.transcriptPath;
-    if (!transcriptPath) {
+    if (!storedTranscriptPath) {
       this.transcriptWatchers.stop(session.id);
       return;
     }
+    const transcriptPath = resolveProviderTranscriptPath(session.provider, storedTranscriptPath);
 
     const provider = this.recoveryDependencies?.providerRegistry.get(session.provider);
     if (structuredMonitor.attachTranscript(transcriptPath, provider?.createRunMonitor?.bind(provider))) this.runRecovery.changed(session.id);
