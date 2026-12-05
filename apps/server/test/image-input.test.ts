@@ -130,6 +130,22 @@ describe('clipboard image backend', () => {
         const merged = mergeTimelineMessages({ allMessages: parsed.messages, visibleMessages: parsed.displayMessages, liveMessages: [live] });
         expect(merged.mergedMessages).toHaveLength(1);
         expect(imageMessageDisplay(merged.mergedMessages[0]!)).toMatchObject({ text: 'What is shown?', images: [image] });
+
+        // Structured transports drop the instruction line before sending to the provider, while the event log retains it
+        // and is stamped after submission resolves; timeline merge must still suppress the duplicate live row.
+        const nativeTranscriptText = withoutImageInstruction(prompt);
+        const nativeTranscriptMessage = { ...parsed.displayMessages[0]!, text: nativeTranscriptText };
+        const laterLive = {
+          ...live,
+          timestamp: new Date(Date.parse(nativeTranscriptMessage.timestamp) + 200).toISOString(),
+        };
+        const nativeMerged = mergeTimelineMessages({
+          allMessages: [nativeTranscriptMessage],
+          visibleMessages: [nativeTranscriptMessage],
+          liveMessages: [laterLive],
+        });
+        expect(nativeMerged.mergedMessages).toHaveLength(1);
+        expect(imageMessageDisplay(nativeMerged.mergedMessages[0]!)).toMatchObject({ text: 'What is shown?', images: [image] });
         expect(parsed.summary.title).toBe('What is shown?');
         expect(sanitizeSearchableProse(prompt)).toBe('What is shown?');
         expect(imagePromptDisplay(prompt.replace(image.id, 'invalid')).images).toBeUndefined();

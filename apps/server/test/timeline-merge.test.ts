@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NormalizedMessage } from '@agent-console/shared';
+import { imagePromptSuffix, withoutImageInstruction } from '../src/images/prompt.js';
 import { mergeTimelineMessages, messagesShareTimelinePageRun } from '../src/sessions/timeline-merge.js';
 
 function message(input: Partial<NormalizedMessage> & Pick<NormalizedMessage, 'id' | 'role' | 'text' | 'timestamp'>): NormalizedMessage {
@@ -189,5 +190,55 @@ describe('timeline merge', () => {
       message({ id: 'u1', role: 'user', text: 'one', timestamp: '2026-03-14T18:00:00.000Z' }),
       message({ id: 'a1', role: 'assistant', text: 'two', timestamp: '2026-03-14T18:00:01.000Z' }),
     )).toBe(false);
+  });
+
+  it('deduplicates a live user-input image prompt against a structured transcript copy without the instruction line', () => {
+    const attachment = {
+      id: 'c349d377-2611-417e-a6f1-2f5dd57993d7',
+      mediaType: 'image/png' as const,
+      name: 'Pasted image.png',
+      sizeBytes: 324604,
+      width: 1640,
+      height: 932,
+      path: '/home/bryan/.local/share/agent-console/images/c349d377-2611-417e-a6f1-2f5dd57993d7.png',
+    };
+
+    for (const caption of ['look at this screenshot', '']) {
+      const liveText = `${caption}${imagePromptSuffix([attachment], 'antigravity')}`.trim();
+      const transcriptText = withoutImageInstruction(liveText);
+      expect(transcriptText).not.toBe(liveText);
+
+      // The event log records the user-input row after the provider receives the turn
+      // (and some providers store whole-second timestamps), so live.timestamp > transcript.timestamp.
+      const transcript = [
+        message({
+          id: 'history-image-turn',
+          provider: 'antigravity',
+          role: 'user',
+          text: transcriptText,
+          timestamp: '2026-12-05T17:17:49Z',
+        }),
+      ];
+      const live = [
+        message({
+          id: 'live:session-1:1024',
+          provider: 'antigravity',
+          role: 'user',
+          text: liveText,
+          timestamp: '2026-12-05T17:17:49.172Z',
+          source: 'user-input',
+          lifecycle: 'durable',
+        }),
+      ];
+
+      const merged = mergeTimelineMessages({
+        allMessages: transcript,
+        visibleMessages: transcript,
+        liveMessages: live,
+      });
+
+      expect(merged.mergedMessages).toHaveLength(1);
+      expect(merged.mergedMessages[0]!.id).toBe('history-image-turn');
+    }
   });
 });

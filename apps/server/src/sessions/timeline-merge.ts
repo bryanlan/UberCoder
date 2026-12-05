@@ -1,4 +1,5 @@
 import type { NormalizedMessage } from '@agent-console/shared';
+import { withoutImageInstruction } from '../images/prompt.js';
 import { normalizeComparableText } from '../lib/text.js';
 import { filterUserVisibleMessages } from '../providers/transcripts/base.js';
 
@@ -29,7 +30,11 @@ function messageTimestampMs(message: NormalizedMessage): number | undefined {
 }
 
 function toComparableMessage(message: NormalizedMessage): ComparableMessage | undefined {
-  const comparable = normalizeComparableText(message.text);
+  // Structured transports strip the terminal-agent instruction line from image envelopes
+  // before sending to the provider, while the event log retains the full envelope.
+  // Normalize both forms so live user-input deduplicates against provider transcripts.
+  const text = message.role === 'user' ? withoutImageInstruction(message.text) : message.text;
+  const comparable = normalizeComparableText(text);
   if (!comparable) {
     return undefined;
   }
