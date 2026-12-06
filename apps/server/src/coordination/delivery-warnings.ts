@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { WakeWarning } from './audit.js';
-import { peerWakeAttemptKey, peerWakeFollowupKey, peerWakePauseDetailsKey, type AutomaticInputPause, type PeerWakeAttempt } from './wake.js';
+import { isInterruptPriority, isWakePriority } from './inbox-policy.js';
+import { peerInterruptAttemptKey, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePauseDetailsKey, type AutomaticInputPause, type PeerInterruptAttempt, type PeerWakeAttempt } from './wake.js';
 
 export const SUPERVISOR_RESULT_ALERT_MS = 5 * 60_000;
 const fixture = (...descriptions: string[]) => descriptions.some(description => /Disposable.*(?:fixture|verification)/i.test(description));
@@ -20,7 +21,7 @@ export function deliveryWarnings(db: Database.Database, now = Date.now()): WakeW
     const policyText = meta(`inbox-message:${message.id}`);
     if (!policyText) continue;
     const policy = JSON.parse(policyText);
-    if (policy.priority !== 'P1' || policy.expired || Date.parse(policy.expiresAt) <= now) continue;
+    if (!isWakePriority(policy.priority) || policy.expired || Date.parse(policy.expiresAt) <= now) continue;
     const attempts = [peerWakeAttemptKey(message.id), peerWakeFollowupKey(message.id)].flatMap(key => {
       const text = meta(key);
       if (!text) return [];
@@ -42,6 +43,16 @@ export function deliveryWarnings(db: Database.Database, now = Date.now()): WakeW
       key: `delivery:${message.id}`, kind: 'delivery', title: 'Peer wake is blocked', observedAt,
       summary: `Message ${message.id} to ${message.provider} assignment ${message.recipient_id} remains unacknowledged. Wake ${last.status}: ${last.reason ?? 'Submission was interrupted or has not been confirmed.'} ${last.status === 'deferred' ? 'No submission occurred; guards will be rechecked.' : 'Uncertain input will not be replayed.'}`,
     });
+    else if (!last && isInterruptPriority(policy.priority) && now - Date.parse(message.created_at) >= 2 * 60_000) {
+      const interruptRaw = meta(peerInterruptAttemptKey(message.id));
+      if (interruptRaw) {
+        const interrupt = JSON.parse(interruptRaw) as PeerInterruptAttempt;
+        if (interrupt.status === 'failed') warnings.push({
+          key: `delivery:interrupt:${message.id}`, kind: 'delivery', title: 'Urgent P0 peer interrupt failed', observedAt,
+          summary: `Urgent P0 message ${message.id} to ${message.provider} assignment ${message.recipient_id} could not interrupt the active turn: ${interrupt.reason ?? 'Interrupt failed.'} The message remains queued for hook delivery or wake after turn completion.`,
+        });
+      }
+    }
   }
   const handoffs = db.prepare(`select h.value from meta h
     join coordination_assignments a on a.id=json_extract(h.value,'$.recipientId')
@@ -54,7 +65,7 @@ export function deliveryWarnings(db: Database.Database, now = Date.now()): WakeW
     const policyText = meta(`inbox-message:${handoff.messageId}`);
     if (!policyText) continue;
     const policy = JSON.parse(policyText);
-    if (policy.priority !== 'P1' || policy.expired || Date.parse(policy.expiresAt) <= now) continue;
+    if (!isWakePriority(policy.priority) || policy.expired || Date.parse(policy.expiresAt) <= now) continue;
     const timestamp = Date.parse(handoff.timestamp);
     if (!Number.isFinite(timestamp)) throw new Error('Invalid stored supervisor handoff.');
     if (now - timestamp < SUPERVISOR_RESULT_ALERT_MS) continue;

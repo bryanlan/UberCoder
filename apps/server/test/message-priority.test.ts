@@ -163,4 +163,32 @@ describe('Cooperative messaging trial',()=>{
     for(const repository of ['repoA','repoB',null])f.service.board.publish(f.sender.id,{id:randomUUID(),text:'Contract changed',category:'contracts',repository});
     vi.advanceTimersByTime(900000);expect(f.service.poll(f.recipient.id).mailNotice?.counts).toEqual({contracts:2});
   });
+  it('requires wakeReason for P0, orders P0 before P1 and P2, and reserves dedicated P0 inbox capacity', () => {
+    const f = fixture();
+    expect(() => f.service.send(f.sender.id, { id: randomUUID(), recipientId: f.recipient.id, text: 'HOLD the run', priority: 'P0' })).toThrow('wakeReason');
+    for (let i = 0; i < 100; i++) f.send({ priority: 'P1', wakeReason: 'A critical run is paused; resume now.' });
+    expect(() => f.send({ priority: 'P1', wakeReason: 'Overflow P1' })).toThrow('inbox is full');
+    const p2 = f.send({ priority: 'P2' });
+    const p0 = f.send({ priority: 'P0', wakeReason: 'HOLD the 60-min run; 1-line bug found on lump sums.' });
+    expect(p0.receipt.priority).toBe('P0');
+    const polled = f.service.poll(f.recipient.id).messages;
+    expect(polled[0]?.id).toBe(p0.input.id);
+    expect(polled[0]?.priority).toBe('P0');
+    expect(polled[1]?.priority).toBe('P1');
+    expect(p2.receipt.priority).toBe('P2');
+  });
+  it('rejects P0 on task update, finish, and handoff (allowed on send only)', async () => {
+    const f = fixture();
+    const wakeReason = 'Trying to interrupt on non-send action.';
+    f.service.update(f.sender.id, { supervisorId: f.recipient.id });
+    expect(() => f.service.update(f.sender.id, {
+      task: { deliverable: 'D', doneWhen: 'W', evidencePath: 'E', state: 'done' },
+      priority: 'P0', wakeReason,
+    })).toThrow('only allowed on action:send');
+    expect(() => f.service.finish(f.sender.id, 'Done', { priority: 'P0', wakeReason })).toThrow('only allowed on action:send');
+    await expect(dispatchCoordination(f.service, {
+      action: 'handoff', assignmentId: f.sender.id, token: f.sender.token,
+      successorId: f.recipient.id, summary: 'Hand off', priority: 'P0', wakeReason,
+    })).rejects.toThrow('only allowed on action:send');
+  });
 });

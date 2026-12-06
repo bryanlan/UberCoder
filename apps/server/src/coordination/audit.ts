@@ -233,7 +233,7 @@ export async function auditPeerWakes(db: Database.Database, options: { now?: num
       group by priority,origin`).all(iso(from),iso(now)),
     broadcasts: (db.prepare(`select count(*) n from meta where key>='coordination-broadcast:' and key<'coordination-broadcast;'
       and json_extract(value,'$.createdAt')>=?`).get(iso(from)) as {n:number}).n,
-    note:'Priority and expiry counts measure transport, not usefulness or billing savings. Inspect P1 content and actual next actions.'
+    note:'Priority and expiry counts measure transport, not usefulness or billing savings. Inspect P0/P1 content and actual next actions.'
   } : null;
   return { priorityTrial, pendingByRecipientStatus, schemaVersion: 1, from: iso(from), until: iso(now), policy: WAKE_AUDIT_POLICY,
     counts: { submittedWakes: submitted.length, attemptedMessages: messages.length,

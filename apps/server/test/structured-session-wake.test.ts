@@ -3,7 +3,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CoordinationService } from '../src/coordination/service.js';
-import { PEER_WAKE_PROMPT, UNATTENDED_CONTINUATION_PROMPT, scheduledWakePrompt, peerWakeAttemptKey, type PeerWakeAttempt } from '../src/coordination/wake.js';
+import { PEER_WAKE_PROMPT, PEER_INTERRUPT_PROMPT, UNATTENDED_CONTINUATION_PROMPT, scheduledWakePrompt, peerInterruptAttemptKey, peerInterruptLastKey, peerInterruptTurnKey, PEER_INTERRUPT_COOLDOWN_MS, peerWakeAttemptKey, peerWakePaused, type PeerInterruptAttempt, type PeerWakeAttempt } from '../src/coordination/wake.js';
+import { deliveryWarnings } from '../src/coordination/delivery-warnings.js';
 import { continuationControl, saveContinuation, signalContinuation } from '../src/coordination/continuation.js';
 import { dispatchCoordination } from '../src/coordination/transport.js';
 import { parseCodexConversationFile } from '../src/providers/transcripts/codex.js';
@@ -386,5 +387,324 @@ describe('Scheduled same-session wake', () => {
       { role: 'status', statusKind: 'coordination', text: 'Agent responding to a scheduled objective reminder.' },
       { role: 'user', text: notice + '\nA person wrote this suffix.' },
     ]);
+  });
+});
+
+describe('Urgent P0 mid-turn peer interruption', () => {
+  const sendP0 = (w: Awaited<ReturnType<typeof wakeFixture>>, text = 'HOLD the 60-min run — 1-line bug found.') => {
+    const message = {
+      priority: 'P0' as const,
+      wakeReason: 'HOLD the 60-min run; 1-line bug found on pure lump sums, stop now before launching.',
+      id: randomUUID(),
+      recipientId: w.recipient,
+      text,
+    };
+    const receipt = w.service.send(w.sender, message);
+    return { message, receipt };
+  };
+  const interruptAttempt = (w: Awaited<ReturnType<typeof wakeFixture>>, messageId: string) => {
+    const raw = w.f.db.meta.get(peerInterruptAttemptKey(messageId));
+    return raw ? JSON.parse(raw) as PeerInterruptAttempt : undefined;
+  };
+
+  it('interrupts a running turn immediately, preserves unattended permission, and delivers PEER_INTERRUPT_PROMPT', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'launch 60-min explore rerun');
+    await settle();
+    w.service.update(w.recipient, { continuation: 'unattended' });
+
+    const { message, receipt } = sendP0(w);
+    expect(receipt).toMatchObject({ priority: 'P0', queued: true, delivery: 'interrupt_pending', recipient: { status: 'working' } });
+    await w.f.manager.wakePendingAssignments();
+
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+    expect(interruptAttempt(w, message.id)).toMatchObject({ status: 'interrupted', sessionId: w.session.id });
+    expect(w.service.send(w.sender, message)).toMatchObject({ delivery: 'interrupt_started' });
+    expect(eventLogLines(w.f.row(w.session.id)).some(line => line.type === 'status' && /Interrupted the active turn for an urgent P0/.test(line.text))).toBe(true);
+
+    // Provider finishes interrupting the active turn.
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+
+    // Console-initiated interrupt must NOT pause automatic input or cancel unattended continuation.
+    expect(peerWakePaused(w.f.db, w.recipient)).toBe(false);
+    expect(continuationControl(w.f.db, w.recipient).continuation).toBe('unattended');
+    expect(w.turnTexts()).toEqual(['launch 60-min explore rerun', PEER_INTERRUPT_PROMPT]);
+    expect(w.attempt(message.id)).toMatchObject({ status: 'submitted', sessionId: w.session.id });
+    expect(w.service.send(w.sender, message)).toMatchObject({ delivery: 'wake_started' });
+
+    // A second wake pass while the PEER_INTERRUPT_PROMPT turn is running must NOT interrupt it again.
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+    expect(w.turnTexts()).toEqual(['launch 60-min explore rerun', PEER_INTERRUPT_PROMPT]);
+  });
+
+  it('does not interrupt a running turn when the P0 message was already supplied via hook', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'running checks');
+    await settle();
+
+    const { message } = sendP0(w);
+    // Simulate a PostToolUse hook polling and delivering the P0 before drainAssignments runs.
+    const polled = w.service.poll(w.recipient);
+    expect(polled.messages.map(m => m.id)).toEqual([message.id]);
+
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(0);
+    expect(interruptAttempt(w, message.id)).toBeUndefined();
+    expect(w.service.send(w.sender, message)).toMatchObject({ delivery: 'offered' });
+  });
+
+  it('respects Stop pause and pending human questions before interrupting', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'busy work');
+    await settle();
+
+    // Open a pending human question: P0 must not cancel it.
+    w.f.thread(w.native).push({
+      type: 'request.opened', requestId: 'q-1', kind: 'question', summary: 'Which mode?',
+      questions: [{ id: 'mode', question: 'Fast or full?', options: [{ label: 'Fast', description: '19m' }] }],
+    });
+    await settle();
+    const { message } = sendP0(w);
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(0);
+
+    // Close the question, then simulate human Stop pause: P0 must still respect Stop.
+    w.f.thread(w.native).push({ type: 'request.closed', requestId: 'q-1', outcome: 'resolved' });
+    await settle();
+    await w.f.manager.sendKeystrokes(w.session.id, { keys: ['Escape'] });
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+    expect(peerWakePaused(w.f.db, w.recipient)).toBe(true);
+    expect(w.turnTexts()).toEqual(['busy work']);
+    expect(w.service.send(w.sender, message)).toMatchObject({
+      delivery: 'next_step',
+      note: expect.stringContaining('Automatic interruption is paused'),
+    });
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual(['busy work']);
+    expect(w.service.send(w.sender, message).delivery).toBe('on_resume');
+  });
+
+  it('wakes an idle session directly with PEER_WAKE_PROMPT without calling interrupt', async () => {
+    const w = await wakeFixture();
+    const { message, receipt } = sendP0(w);
+    expect(receipt).toMatchObject({ priority: 'P0', delivery: 'wake_pending', recipient: { status: 'idle' } });
+
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(0);
+    expect(interruptAttempt(w, message.id)).toBeUndefined();
+    expect(w.turnTexts()).toEqual([PEER_WAKE_PROMPT]);
+    expect(w.attempt(message.id)).toMatchObject({ status: 'submitted' });
+  });
+
+  it('joins an in-flight interrupt when a second P0 arrives before the interrupted turn ends', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'busy work');
+    await settle();
+
+    const first = sendP0(w, 'First HOLD');
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+
+    const second = sendP0(w, 'Second HOLD detail');
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+    expect(interruptAttempt(w, second.message.id)).toMatchObject({ status: 'interrupted', sessionId: w.session.id });
+
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual(['busy work', PEER_INTERRUPT_PROMPT]);
+    expect(w.attempt(first.message.id)).toMatchObject({ status: 'submitted' });
+    expect(w.attempt(second.message.id)).toMatchObject({ status: 'submitted' });
+  });
+
+  it('falls back to waking after turn completion if the interrupt transport call fails', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'busy work');
+    await settle();
+    const thread = w.f.thread(w.native);
+    thread.interrupt = async () => { throw new Error('transport timeout'); };
+
+    const { message } = sendP0(w);
+    await w.f.manager.wakePendingAssignments();
+    expect(interruptAttempt(w, message.id)).toMatchObject({ status: 'failed', reason: 'transport timeout' });
+    expect(w.attempt(message.id)).toBeUndefined();
+
+    // Once the running turn ends on its own, normal wake still delivers the P0 message.
+    thread.completeTurn();
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual(['busy work', PEER_WAKE_PROMPT]);
+    expect(w.attempt(message.id)).toMatchObject({ status: 'submitted' });
+  });
+
+  it('classifies PEER_INTERRUPT_PROMPT as coordination status in transcripts', async () => {
+    const w = await wakeFixture();
+    const filePath = path.join(w.f.root, 'interrupt.jsonl');
+    const lines = [PEER_INTERRUPT_PROMPT, PEER_INTERRUPT_PROMPT + ' extra human text'].map((text) => ({
+      timestamp: new Date().toISOString(), type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+    }));
+    fs.writeFileSync(filePath, lines.map(line => JSON.stringify(line)).join('\n') + '\n');
+    const parsed = await parseCodexConversationFile({ filePath, provider: 'codex', projectSlug: 'demo', conversationRef: w.native });
+    expect(parsed.messages).toMatchObject([
+      { role: 'status', statusKind: 'coordination', text: 'Agent interrupted for an urgent peer message.' },
+      { role: 'user', text: PEER_INTERRUPT_PROMPT + ' extra human text' },
+    ]);
+  });
+
+  it('still pauses on a genuine native cancellation, proving P0 suppression is targeted', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'normal human work');
+    await settle();
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    expect(peerWakePaused(w.f.db, w.recipient)).toBe(true);
+  });
+
+  it('does not interrupt a turn carrying an active human mid-turn steer', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'initial work');
+    await settle();
+    await w.f.manager.sendInput(w.session.id, 'human mid-turn steer');
+    await settle();
+    expect(w.f.calls(w.native, 'steer')).toHaveLength(1);
+
+    const { message } = sendP0(w);
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(0);
+    expect(interruptAttempt(w, message.id)).toBeUndefined();
+
+    // Once the steered turn completes naturally, the P0 still wakes the agent.
+    w.f.thread(w.native).completeTurn();
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual(['initial work', PEER_WAKE_PROMPT]);
+    expect(w.attempt(message.id)).toMatchObject({ status: 'submitted' });
+  });
+
+  it('enforces the per-recipient interrupt cooldown against a P0 flood', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'turn 1');
+    await settle();
+
+    sendP0(w, 'First P0');
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    await w.f.manager.wakePendingAssignments();
+    expect(w.turnTexts()).toEqual(['turn 1', PEER_INTERRUPT_PROMPT]);
+
+    // A second P0 arriving immediately during the urgent turn is held back by cooldown.
+    const second = sendP0(w, 'Second P0 immediately');
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+    expect(interruptAttempt(w, second.message.id)).toBeUndefined();
+
+    // After the cooldown elapses, an unsupplied P0 can interrupt again.
+    w.f.db.meta.set(peerInterruptLastKey(w.session.id), String(Date.now() - PEER_INTERRUPT_COOLDOWN_MS - 1000));
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(2);
+    expect(interruptAttempt(w, second.message.id)).toMatchObject({ status: 'interrupted' });
+  });
+
+  it('consumes a wildcard unnamed-turn marker in SQLite so later genuine cancellations still pause', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'adopted work');
+    await settle();
+    // Simulate a wildcard ('*') marker persisted for an unidentified turn interrupt.
+    w.f.db.meta.set(peerInterruptTurnKey(w.session.id), JSON.stringify({ turnId: '*', timestamp: new Date(Date.now() - 1000).toISOString() }));
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    expect(peerWakePaused(w.f.db, w.recipient)).toBe(false);
+    // Stored marker must now be bound to that concrete turn ID, not '*'.
+    const stored = JSON.parse(w.f.db.meta.get(peerInterruptTurnKey(w.session.id))!);
+    expect(stored.turnId).not.toBe('*');
+
+    // A subsequent genuine native cancellation on a brand-new turn MUST pause automatic input.
+    await w.f.manager.sendInput(w.session.id, 'next work');
+    await settle();
+    w.f.thread(w.native).completeTurn('interrupted');
+    await settle();
+    expect(peerWakePaused(w.f.db, w.recipient)).toBe(true);
+  });
+
+  it('re-checks hooks and guards after awaiting project lookup (no TOCTOU interrupt)', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'running checks');
+    await settle();
+    const { message } = sendP0(w);
+
+    const projectService = (w.f.manager as unknown as {
+      recoveryDependencies: { projectService: { getProjectBySlug(slug: string): Promise<unknown> } };
+    }).recoveryDependencies.projectService;
+    const orig = projectService.getProjectBySlug.bind(projectService);
+    vi.spyOn(projectService, 'getProjectBySlug').mockImplementation(async (slug: string) => {
+      const project = await orig(slug);
+      // Simulate a PostToolUse hook polling and delivering the P0 during the async gap.
+      w.service.poll(w.recipient);
+      return project;
+    });
+
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(0);
+    expect(interruptAttempt(w, message.id)).toBeUndefined();
+  });
+
+  it('converts in-flight interrupting records to failed on restart and does not use PEER_INTERRUPT_PROMPT', async () => {
+    const w = await wakeFixture();
+    const { message } = sendP0(w);
+    w.f.db.meta.set(peerInterruptAttemptKey(message.id), JSON.stringify({
+      status: 'interrupting', sessionId: w.session.id, turnId: 'turn-1', timestamp: new Date().toISOString(),
+    } satisfies PeerInterruptAttempt));
+
+    const { manager: restarted, plugin: nextPlugin } = await w.f.restartBackend();
+    const after = JSON.parse(w.f.db.meta.get(peerInterruptAttemptKey(message.id))!) as PeerInterruptAttempt;
+    expect(after).toMatchObject({ status: 'failed', reason: expect.stringContaining('restarted') });
+
+    await restarted.wakePendingAssignments();
+    const nextThread = nextPlugin.instances.flatMap(i => i.sessions).find(s => s.nativeSessionId === w.native)!;
+    const turns = nextThread.calls.filter(c => c.method === 'sendTurn').map(c => (c.args[0] as { text: string }).text);
+    expect(turns).toEqual([PEER_WAKE_PROMPT]);
+  });
+
+  it('does not interrupt a launched session whose grant authority has expired', async () => {
+    let authorized = false;
+    const w = await wakeFixture({ manager: { hasActiveLaunchAuthority: () => authorized } });
+    w.f.db.boundSessions.setLaunchContext(w.session.id, {
+      launchedBy: w.sender, supervisorId: w.sender, launcherName: 'Lead', requestId: randomUUID(), grantIds: [randomUUID()],
+    });
+    await w.f.manager.sendInput(w.session.id, 'launched work');
+    await settle();
+
+    sendP0(w);
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(0);
+
+    authorized = true;
+    await w.f.manager.wakePendingAssignments();
+    expect(w.f.calls(w.native, 'interrupt')).toHaveLength(1);
+  });
+
+  it('surfaces a delivery warning when a P0 interrupt fails and remains unacknowledged', async () => {
+    const w = await wakeFixture();
+    await w.f.manager.sendInput(w.session.id, 'busy work');
+    await settle();
+    w.f.thread(w.native).interrupt = async () => { throw new Error('transport refused'); };
+
+    const { message } = sendP0(w);
+    await w.f.manager.wakePendingAssignments();
+    const warnings = deliveryWarnings(w.f.db.sqlite, Date.now() + 3 * 60_000);
+    expect(warnings).toContainEqual(expect.objectContaining({
+      key: `delivery:interrupt:${message.id}`,
+      title: 'Urgent P0 peer interrupt failed',
+    }));
   });
 });

@@ -1,6 +1,6 @@
 export type AssignmentStatus = 'active' | 'waiting' | 'finished' | 'disconnected';
 export type AssignmentContinuation = 'unattended' | 'waiting_for_input';
-export const MESSAGE_PRIORITIES = ['P1', 'P2', 'P3'] as const;
+export const MESSAGE_PRIORITIES = ['P0', 'P1', 'P2', 'P3'] as const;
 export type MessagePriority = typeof MESSAGE_PRIORITIES[number];
 export const BROADCAST_CATEGORIES = ['releases', 'resources', 'contracts', 'ownership', 'incidents'] as const;
 export type BroadcastCategory = typeof BROADCAST_CATEGORIES[number];
@@ -90,7 +90,7 @@ export interface CoordinationSendReceipt {
     lastSeenAt: string;
     resumableInConsole: boolean;
   };
-  delivery: 'next_step' | 'next_turn' | 'on_resume' | 'wake_pending' | 'wake_started' | 'wake_blocked' | 'offered' | 'acknowledged' | 'mailbox' | 'expired';
+  delivery: 'next_step' | 'next_turn' | 'on_resume' | 'interrupt_pending' | 'interrupt_started' | 'wake_pending' | 'wake_started' | 'wake_blocked' | 'offered' | 'acknowledged' | 'mailbox' | 'expired';
   note: string;
   priority: MessagePriority;
   expiresAt: string;

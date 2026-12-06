@@ -4,7 +4,7 @@ import type { AgentReference, AssignmentContinuation, CoordinationAssignment, Co
 import type { AppDatabase } from '../db/database.js';
 import { BLOCKED_SUPERVISOR_HANDOFF_SQL } from '../db/schema.js';
 import { checkoutIdentity } from './git.js';
-import { peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, peerWakePauseDetailsKey, type PeerWakeAttempt, type AutomaticInputPause } from './wake.js';
+import { peerInterruptAttemptKey, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, peerWakePauseDetailsKey, type PeerInterruptAttempt, type PeerWakeAttempt, type AutomaticInputPause } from './wake.js';
 import { CONTINUATION_POLICY, continuationControl, setAwaiting, saveContinuation, setContinuation } from './continuation.js';
 import type { GrantService } from '../grants/service.js';
 import { assignmentTask, dispatchEligible, updateTask, type TaskInput } from './tasks.js';
@@ -13,7 +13,7 @@ import { HeartbeatStore, agentHeartbeatView, type HeartbeatRun } from '../heartb
 import type { AgentHeartbeatAction } from '../heartbeats/validation.js';
 import { BroadcastBoard } from './broadcasts.js';
 import { GRANT_POLICY } from '../grants/schema.js';
-import { MAIL_NOTICE_INTERVAL_MS, acceptsMessages, expiryKey, expireMessages, hasInboxSpace, messageHash, messagePolicy, messagePolicyKey, migrateMessagePolicies, setMessagePolicy, validateMessageOptions, sendOnlyKey, withMessagePolicy } from './inbox-policy.js';
+import { MAIL_NOTICE_INTERVAL_MS, acceptsMessages, expiryKey, expireMessages, hasInboxSpace, isInterruptPriority, isWakePriority, messageHash, messagePolicy, messagePolicyKey, migrateMessagePolicies, setMessagePolicy, validateMessageOptions, sendOnlyKey, withMessagePolicy } from './inbox-policy.js';
 
 const assignmentColumns = `id, provider, native_session_id as nativeSessionId, description, status, started_at as startedAt, last_seen_at as lastSeenAt`;
 const scopeColumns = `assignment_id as assignmentId, checkout, repository, summary`;
@@ -243,6 +243,7 @@ export class CoordinationService {
       if (identity || input.summary !== undefined || input.description !== undefined) {
         this.event(id, identity?.checkout ?? null, 'update', input.summary ?? input.description ?? 'Scope added');
       }
+      if (input.priority === 'P0') throw new Error('P0 interrupting messages are only allowed on action:send. Use P1, P2, or P3 for task updates, finish, and handoff.');
       if (input.task) {
         const task = updateTask(this.db, id, input.task);
         if (task.state === 'done') this.heartbeats.endForAssignment(id, 'task_done');
@@ -438,9 +439,31 @@ export class CoordinationService {
           : attempt.status === 'deferred' ? `Wake deferred before submission: ${attempt.reason}. Console will recheck the delivery guards; the message remains queued.`
           : `Automatic wake was not confirmed and will not be replayed: ${attempt.reason ?? 'submission was interrupted'}. The message remains in the inbox.` };
     }
+    const interruptText = this.db.meta.get(peerInterruptAttemptKey(message.id));
+    if (interruptText) {
+      const attempt = JSON.parse(interruptText) as PeerInterruptAttempt;
+      if (attempt.status === 'interrupting' || attempt.status === 'interrupted') {
+        return { id: message.id, ...policy, queued: true, recipient, delivery: 'interrupt_started',
+          note: 'Requested an immediate interrupt of the recipient\'s active turn to deliver this urgent P0 message; a coordination response turn will follow as soon as the turn stops. Receipt still requires acknowledgement.' };
+      }
+      if (attempt.status === 'failed') {
+        return { id: message.id, ...policy, queued: true, recipient, delivery: status === 'working' ? 'next_step' : 'wake_pending',
+          note: `Could not interrupt the recipient's active turn (${attempt.reason ?? 'interrupt failed'}). The urgent P0 message remains queued for the next hook or wake after the current turn ends.` };
+      }
+    }
     if (priority === 'P3') return { id: message.id, ...policy, queued: true, recipient, delivery: 'mailbox',
       note: 'P3 awareness mail. No wake or direct body injection; a fifteen-minute new-mail notice is offered during an existing turn. The recipient chooses when to fetch it.' };
-    if ((priority === 'P1' || dispatchEligible(this.db, message.id)) && this.requestWake && session && status !== 'working') {
+    if (isInterruptPriority(priority) && this.requestWake && session && status === 'working') {
+      if (peerWakePaused(this.db, assignment.id)) {
+        const details = this.db.meta.get(peerWakePauseDetailsKey(assignment.id));
+        const reason = details ? (JSON.parse(details) as AutomaticInputPause).reason : 'The original pause reason was not captured.';
+        return { id: message.id, ...policy, queued: true, recipient, delivery: 'next_step',
+          note: `Queued, not received. Automatic interruption is paused: ${reason} Expected at the next supported tool or session hook.` };
+      }
+      return { id: message.id, ...policy, queued: true, recipient, delivery: 'interrupt_pending',
+        note: 'Queued to interrupt the recipient\'s active turn immediately and deliver this urgent P0 message. Stop, pending human questions, queued human input and resource limits still apply.' };
+    }
+    if ((isWakePriority(priority) || dispatchEligible(this.db, message.id)) && this.requestWake && session && status !== 'working') {
       return { id: message.id, ...policy, queued: true, recipient, delivery: 'wake_pending',
         note: 'Queued for a guarded wake and batched delivery. Stop, interactive prompts and resource limits still apply.' };
     }
@@ -470,7 +493,7 @@ export class CoordinationService {
       this.db.sqlite.prepare('insert into coordination_messages values(?,?,?,?,?,null,null)').run(input.id, id, input.recipientId, input.text, new Date().toISOString());
       setMessagePolicy(this.db, input.id, id, input.recipientId, input.text, input);
     })();
-    if (input.priority === 'P1') this.requestWake?.();
+    if (isWakePriority(input.priority)) this.requestWake?.();
     return this.sendReceipt({ id: input.id, recipientId: input.recipientId, suppliedAt: null, acknowledgedAt: null });
   }
 
@@ -549,8 +572,8 @@ export class CoordinationService {
     const available = (this.db.sqlite.prepare(`select ${messageColumns} from coordination_messages where recipient_id=? and acknowledged_at is null
       and (supplied_at is null or supplied_at<?) order by created_at,id`).all(id, new Date(Date.now() - 60_000).toISOString()) as CoordinationMessage[])
       .map(m => ({ ...withMessagePolicy(this.db, m), channel: this.messageChannel(m) }));
-    const urgentBatch = available.some(m => m.priority === 'P1');
-    const messages = available.filter(m => includeAwareness || (m.priority !== 'P3' && (m.priority === 'P1' || m.channel !== 'worker'
+    const urgentBatch = available.some(m => isWakePriority(m.priority));
+    const messages = available.filter(m => includeAwareness || (m.priority !== 'P3' && (isWakePriority(m.priority) || m.channel !== 'worker'
         || digestDue || urgentBatch || (!m.suppliedAt && digestMembers.has(m.id)))))
       .sort((a,b) => a.priority.localeCompare(b.priority) || a.createdAt.localeCompare(b.createdAt));
     const ownGrants = this.grants?.grantsFor(id).map(grant => grant.id);
@@ -610,6 +633,7 @@ export class CoordinationService {
       if (id === successorId || this.assignment(id).status === 'finished' || this.assignment(successorId).status === 'finished')
         throw new Error('Handoff requires two distinct unfinished assignments.');
       if (!this.grants) throw new Error('Grant service is unavailable.');
+      if (options.priority === 'P0') throw new Error('P0 interrupting messages are only allowed on action:send. Use P1, P2, or P3 for task updates, finish, and handoff.');
       validateMessageOptions(options);
       const grantIds = this.grants.handoff(id, successorId);
       // Preserve waits, Stop, recovery and continuation permission while moving supervision.
@@ -632,6 +656,7 @@ export class CoordinationService {
       const current = this.assignment(id);
       this.heartbeats.endForAssignment(id, 'assignment_finished');
       if (current.status === 'finished') return { finished: true };
+      if (options.priority === 'P0') throw new Error('P0 interrupting messages are only allowed on action:send. Use P1, P2, or P3 for task updates, finish, and handoff.');
       if (current.supervisorId && current.task?.state !== 'done') validateMessageOptions(options);
       setContinuation(this.db, id, 'waiting_for_input');
       this.db.sqlite.prepare("update coordination_assignments set status='finished' where id=?").run(id);
@@ -773,7 +798,7 @@ export class CoordinationService {
           .run(messageId, id, control.supervisorId, text, timestamp);
       }
     }
-    if (options.priority === 'P1') this.requestWake?.();
+    if (isWakePriority(options.priority)) this.requestWake?.();
   }
 
   private flushSupervisorHandoffs(): void {

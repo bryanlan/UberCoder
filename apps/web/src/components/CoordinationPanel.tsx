@@ -52,7 +52,10 @@ export function CoordinationPanel({ checkout }: { checkout: string }) {
           <p className="mb-2 font-medium">Coordination messages</p>
           <ul className="space-y-3" aria-label="Peer messages">
             {data.messages.map((message) => <li key={message.id} className="rounded-lg bg-slate-800 p-2">
-              <div className="text-xs text-slate-400">{message.channel === 'worker' ? 'Worker report' : message.channel === 'supervisor' ? 'Supervisor instruction' : 'Peer message'} · {message.priority} · {label(message.senderId)} → {label(message.recipientId)}</div>
+              <div className="text-xs text-slate-400">
+                {message.channel === 'worker' ? 'Worker report' : message.channel === 'supervisor' ? 'Supervisor instruction' : 'Peer message'} ·{' '}
+                <span className={message.priority === 'P0' ? 'font-semibold text-rose-300' : undefined}>{message.priority}</span> · {label(message.senderId)} → {label(message.recipientId)}
+              </div>
               <p className="whitespace-pre-wrap break-words">{message.text}</p>
               {message.wakeReason && <p className="text-xs text-amber-200">Wake reason: {message.wakeReason}</p>}
               <div className="text-xs text-slate-400">{new Date(message.createdAt).toLocaleTimeString()} · {message.acknowledgedAt ? 'Acknowledged' : message.suppliedAt ? 'Offered to runtime; awaiting acknowledgement' : 'Queued'}</div>

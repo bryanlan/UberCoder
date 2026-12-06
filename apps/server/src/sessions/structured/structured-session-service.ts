@@ -189,6 +189,8 @@ interface LoadedSession {
    */
   initialBurst: boolean;
   pendingInterrupt?: { turnId: string; at: string };
+  /** Active turn ID carrying a submitted human mid-turn steer (protected from peer P0 interruption). */
+  humanSteeredTurnId?: string;
   /** What the next turns run on; set when a profile is applied and read by every turn. */
   target?: ModelTarget;
   fallbackModel?: { model?: string; effort?: string };
@@ -444,6 +446,25 @@ export class StructuredSessionService {
     return this.sessions.get(session.id)?.activeTurnId !== undefined;
   }
 
+  /** The id of the running turn when the transport knows it. */
+  activeTurnId(session: Pick<BoundSession, 'id'>): string | undefined {
+    const state = this.sessions.get(session.id);
+    if (!state?.loaded) return undefined;
+    return state.activeTurnId ?? state.transport.activeTurn;
+  }
+
+  /** True while an interrupt request is already in flight for the session's active turn (matching `turnId` when supplied). */
+  hasPendingInterrupt(session: Pick<BoundSession, 'id'>, turnId?: string): boolean {
+    const pending = this.sessions.get(session.id)?.pendingInterrupt;
+    return pending !== undefined && (!turnId || pending.turnId === turnId);
+  }
+
+  /** True when the session's active turn carries a submitted human mid-turn steer. */
+  hasHumanSteer(session: Pick<BoundSession, 'id'>, turnId?: string): boolean {
+    const steered = this.sessions.get(session.id)?.humanSteeredTurnId;
+    return steered !== undefined && (!turnId || steered === turnId);
+  }
+
   /** The loaded session's provider says a turn is running that the transport has not named yet (see `TransportSession.turnUnidentified`). */
   turnUnidentified(session: Pick<BoundSession, 'id'>): boolean {
     const state = this.sessions.get(session.id);
@@ -650,6 +671,7 @@ export class StructuredSessionService {
       if (state.transport.capabilities.steer === 'none' || !steer) throw new StructuredBusyError();
       try {
         await steer(activeTurnId, input);
+        state.humanSteeredTurnId = activeTurnId;
         return { turnId: activeTurnId, mode: 'steer' };
       } catch (error) {
         // Only the transport's own "that turn already ended" answer may become a new turn; any other failure
@@ -1197,6 +1219,7 @@ export class StructuredSessionService {
     const interrupted = state.pendingInterrupt?.turnId === event.turnId;
     const status: StructuredTerminalStatus = interrupted && event.status === 'completed' ? 'interrupted' : event.status;
     if (state.activeTurnId === event.turnId) state.activeTurnId = undefined;
+    if (state.humanSteeredTurnId === event.turnId) state.humanSteeredTurnId = undefined;
     if (interrupted) state.pendingInterrupt = undefined;
     this.dropRequests(state, question => question.turnId === undefined || question.turnId === event.turnId);
     this.safely(() => this.callbacks.onTurnTerminal(id, event.turnId, status, event.failure, false, event.assistantText), state);

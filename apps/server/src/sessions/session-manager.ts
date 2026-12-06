@@ -42,8 +42,8 @@ import type { ProjectService } from '../projects/project-service.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { isTreeVisibleBoundSession } from '../lib/bound-session-state.js';
 import { resolveProviderTranscriptPath } from '../lib/provider-conversation-cache.js';
-import { PEER_WAKE_PROMPT, UNATTENDED_CONTINUATION_PROMPT, GRANTED_RESTART_PROMPT, scheduledWakePrompt, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, setPeerWakePaused, peerWakeRestoreKey, peerWakePauseDetailsKey, type PeerWakeAttempt, type WakeBlock, type AutomaticInputPause } from '../coordination/wake.js';
-import { expireMessages, messagePolicy, migrateMessagePolicies } from '../coordination/inbox-policy.js';
+import { PEER_WAKE_PROMPT, PEER_INTERRUPT_PROMPT, UNATTENDED_CONTINUATION_PROMPT, GRANTED_RESTART_PROMPT, scheduledWakePrompt, peerInterruptAttemptKey, peerInterruptLastKey, peerInterruptTurnKey, PEER_INTERRUPT_COOLDOWN_MS, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, setPeerWakePaused, peerWakeRestoreKey, peerWakePauseDetailsKey, type PeerInterruptAttempt, type PeerWakeAttempt, type WakeBlock, type AutomaticInputPause } from '../coordination/wake.js';
+import { expireMessages, isInterruptPriority, isWakePriority, messagePolicy, migrateMessagePolicies } from '../coordination/inbox-policy.js';
 import { alertOverdueAwait, continuationControl, CONTINUATION_DELAYS_MS, pendingContinuation, prepareContinuation, saveContinuation, setContinuation, signalContinuation } from '../coordination/continuation.js';
 import { HeartbeatStore, type Heartbeat, type HeartbeatRun } from '../heartbeats/store.js';
 import { OWNER_COOLDOWN_MS, heartbeatOwnerActivityKey, heartbeatStopKey, syntheticInputKey,
@@ -56,6 +56,9 @@ const STRUCTURED_NOT_SENT_LIMIT_MS = 10 * 60_000;
 const SURVIVOR_BUSY_REPORT_AFTER = 3;
 /** A session host that keeps not answering for this long is taken as lost: its row settles the way a dead connection settles it. */
 const SURVIVOR_BUSY_LIMIT_MS = 10 * 60_000;
+
+/** Maximum age for an unnamed-turn ('*') coordination interrupt marker in SQLite. */
+const COORDINATION_INTERRUPT_MARKER_TTL_MS = 5 * 60_000;
 
 function activeModelProfile(session: BoundSession): ModelProfileKey | undefined {
   return rowProfile(session);
@@ -344,6 +347,8 @@ export class SessionManager {
   private heartbeatChecker?: { start(run: HeartbeatRun): void; unavailable(): HeartbeatBlock | undefined };
   private heartbeatTurns = new Map<string, { selected?: string; turns: Map<string, HeartbeatTurn> }>();
   private wakeRequested = false;
+  /** Turn IDs interrupted by Console itself for urgent P0 peer messages (never treated as native cancellation). */
+  private readonly coordinationInterruptedTurns = new Map<string, Set<string>>();
   private readonly coordinationEnabled: boolean;
   /** Set once coordination exists. A provider with no session-start hook (Vibe) calls it after its process is up. */
   private conversationRegistrar?: PluginContext['registerConversation'];
@@ -505,7 +510,10 @@ export class SessionManager {
       onRunState: (id, run) => {
         const session = this.db.boundSessions.getById(id);
         if (session && run.status === 'cancelled') {
-          if (run.timestamp >= (session.lastActivityAt ?? session.startedAt)) this.pauseAutomaticInput(id, 'native_cancellation', `The native provider cancelled turn ${run.turnId} at ${run.timestamp}.`);
+          if (run.timestamp >= (session.lastActivityAt ?? session.startedAt)
+            && !this.isCoordinationInterruptedTurn(id, run.turnId, run.timestamp)) {
+            this.pauseAutomaticInput(id, 'native_cancellation', `The native provider cancelled turn ${run.turnId} at ${run.timestamp}.`);
+          }
         }
         if (session && run.status === 'failed') {
           const assignment = this.assignmentForSession(session);
@@ -541,6 +549,20 @@ export class SessionManager {
           reason: 'The server restarted during submission. Check the conversation before sending again.' });
       }
       this.scheduleInputDrain(session.id);
+    }
+    // Any P0 interrupt left in-flight when the previous backend stopped is no longer pending.
+    const inflightInterrupts = this.db.sqlite.prepare("select key, value from meta where key like 'peer-interrupt-attempt:%'")
+      .all() as Array<{ key: string; value: string }>;
+    for (const row of inflightInterrupts) {
+      if (!row.value) continue;
+      try {
+        const attempt = JSON.parse(row.value) as PeerInterruptAttempt;
+        if (attempt.status === 'interrupting') {
+          this.db.meta.set(row.key, JSON.stringify({
+            ...attempt, status: 'failed', reason: 'The server restarted while interrupting the turn.',
+          } satisfies PeerInterruptAttempt));
+        }
+      } catch { /* ignore malformed row */ }
     }
   }
 
@@ -642,6 +664,80 @@ export class SessionManager {
       const control = setContinuation(this.db, assignment.id, 'waiting_for_input');
       if (code === 'human_input' || code === 'human_keys') this.db.meta.set(`heartbeat-owner-revision:${assignment.id}`, String(control.revision));
     }
+    this.clearWildcardCoordinationInterrupt(sessionId);
+  }
+
+  private clearWildcardCoordinationInterrupt(sessionId: string): void {
+    this.coordinationInterruptedTurns.get(sessionId)?.delete('*');
+    const raw = this.db.meta.get(peerInterruptTurnKey(sessionId));
+    if (!raw) return;
+    try {
+      const stored = JSON.parse(raw) as { turnId?: string };
+      if (stored.turnId === '*') this.db.meta.set(peerInterruptTurnKey(sessionId), '');
+    } catch { /* ignore */ }
+  }
+
+  private recordCoordinationInterrupt(sessionId: string, turnId: string | undefined): void {
+    const key = turnId || '*';
+    const set = this.coordinationInterruptedTurns.get(sessionId) ?? new Set<string>();
+    set.add(key);
+    while (set.size > 16) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+    this.coordinationInterruptedTurns.set(sessionId, set);
+    this.db.meta.set(peerInterruptTurnKey(sessionId), JSON.stringify({ turnId: key, timestamp: nowIso() }));
+  }
+
+  private clearCoordinationInterrupt(sessionId: string, turnId: string | undefined): void {
+    const key = turnId || '*';
+    this.coordinationInterruptedTurns.get(sessionId)?.delete(key);
+    const raw = this.db.meta.get(peerInterruptTurnKey(sessionId));
+    if (!raw) return;
+    try {
+      const stored = JSON.parse(raw) as { turnId?: string };
+      if (stored.turnId === key) this.db.meta.set(peerInterruptTurnKey(sessionId), '');
+    } catch { /* ignore */ }
+  }
+
+  private isCoordinationInterruptedTurn(sessionId: string, turnId: string | undefined, timestamp: string): boolean {
+    const set = this.coordinationInterruptedTurns.get(sessionId);
+    if (set) {
+      if (turnId && set.has(turnId)) return true;
+      if (set.has('*')) {
+        set.delete('*');
+        if (turnId) set.add(turnId);
+        // Consume the persisted wildcard too so it can never mask a later genuine native cancellation.
+        const raw = this.db.meta.get(peerInterruptTurnKey(sessionId));
+        if (raw) {
+          try {
+            const stored = JSON.parse(raw) as { turnId?: string; timestamp?: string };
+            if (stored.turnId === '*') {
+              this.db.meta.set(peerInterruptTurnKey(sessionId), turnId ? JSON.stringify({ turnId, timestamp: stored.timestamp ?? timestamp }) : '');
+            }
+          } catch { /* ignore */ }
+        }
+        return true;
+      }
+    }
+    const raw = this.db.meta.get(peerInterruptTurnKey(sessionId));
+    if (!raw) return false;
+    try {
+      const stored = JSON.parse(raw) as { turnId?: string; timestamp?: string };
+      if (turnId && stored.turnId === turnId) return true;
+      if (stored.turnId === '*' && stored.timestamp && timestamp >= stored.timestamp
+        && Date.now() - Date.parse(stored.timestamp) <= COORDINATION_INTERRUPT_MARKER_TTL_MS) {
+        this.db.meta.set(peerInterruptTurnKey(sessionId), turnId ? JSON.stringify({ turnId, timestamp: stored.timestamp }) : '');
+        if (turnId) {
+          const next = this.coordinationInterruptedTurns.get(sessionId) ?? new Set<string>();
+          next.add(turnId);
+          this.coordinationInterruptedTurns.set(sessionId, next);
+        }
+        return true;
+      }
+    } catch { /* ignore */ }
+    return false;
   }
 
   private requestAssignmentWake(): void {
@@ -893,7 +989,7 @@ export class SessionManager {
             where recipient_id=? and acknowledged_at is null order by created_at, id`).all(recipient.id) as Array<{ id: string; suppliedAt: string | null }>;
           const eligible = messages.filter(message => {
             const policy = messagePolicy(this.db, message.id);
-            return policy.origin !== 'heartbeat' && (policy.priority === 'P1' || (!message.suppliedAt && dispatchEligible(this.db, message.id)));
+            return policy.origin !== 'heartbeat' && (isWakePriority(policy.priority) || (!message.suppliedAt && dispatchEligible(this.db, message.id)));
           }).flatMap((message) => {
             const initialKey = peerWakeAttemptKey(message.id), stored = this.db.meta.get(initialKey);
             if (!stored) return [{ id: message.id, key: initialKey }];
@@ -934,10 +1030,85 @@ export class SessionManager {
             }
           }
         }
+        const pendingInterrupts = () => {
+          expireMessages(this.db);
+          const messages = this.db.sqlite.prepare(`select id from coordination_messages
+            where recipient_id=? and acknowledged_at is null and supplied_at is null order by created_at, id`).all(recipient.id) as Array<{ id: string }>;
+          return messages.filter(message => {
+            const policy = messagePolicy(this.db, message.id);
+            if (policy.origin === 'heartbeat' || !isInterruptPriority(policy.priority)) return false;
+            if (this.db.meta.get(peerInterruptAttemptKey(message.id))) return false;
+            if (this.db.meta.get(peerWakeAttemptKey(message.id))) return false;
+            return true;
+          });
+        };
         if (!current || this.getCurrentRestorableSession(current)?.id !== current.id
-          || current.isWorking || current.modelProfileRequest || current.queuedInputs?.length || current.manualSuspendedAt
+          || current.modelProfileRequest || current.queuedInputs?.length || current.manualSuspendedAt
           || current.conversationRef.startsWith('pending:')) return;
         if (current.runFailure) return; // Typed provider failures use the single RunRecovery budget.
+        if (current.isWorking || this.structured.turnRunning(current)) {
+          if (!pendingInterrupts().length) return;
+          const project = await this.recoveryDependencies?.projectService.getProjectBySlug(current.projectSlug);
+          if (!project) return;
+          if (!this.recoveryDependencies!.projectService.getMergedProviderSettings(project, current.provider).enabled) return;
+          // Re-read and re-check every guard synchronously after awaiting project lookup so hooks, expiry,
+          // human Stop, queued input, mid-turn steers, or pending questions cannot race the interrupt.
+          current = this.db.boundSessions.getById(session.id);
+          const urgent = pendingInterrupts();
+          if (!urgent.length || this.stopped || !current || peerWakePaused(this.db, recipient.id)) return;
+          if (current.status !== 'bound' || this.getCurrentRestorableSession(current)?.id !== current.id
+            || current.modelProfileRequest || current.queuedInputs?.length || current.manualSuspendedAt
+            || current.pressureSuspendedAt || current.runFailure || current.conversationRef.startsWith('pending:')) return;
+          if (current.launchContext && this.hasActiveLaunchAuthority?.(current) === false) return;
+          if (this.structured.hasPendingRequests(current.id)) return; // Never cancel a pending human question/approval.
+          const available = this.availableMemoryBytes();
+          if (this.pressureSuspendAvailableBytes !== undefined
+            && (available === undefined || available < this.pressureSuspendAvailableBytes)) return;
+          if (!this.structured.alive(current) || !this.structured.turnRunning(current)) return;
+          const turnId = this.structured.activeTurnId(current);
+          if (this.structured.hasHumanSteer(current, turnId)) return; // Never drop Bryan's mid-turn steer.
+          const timestamp = nowIso();
+          const saveInterrupt = (status: PeerInterruptAttempt['status'], reason?: string) => {
+            for (const message of urgent) {
+              this.db.meta.set(peerInterruptAttemptKey(message.id), JSON.stringify({
+                status, sessionId: current!.id, ...(turnId ? { turnId } : {}), timestamp, ...(reason ? { reason } : {}),
+              } satisfies PeerInterruptAttempt));
+            }
+          };
+          if (this.structured.hasPendingInterrupt(current, turnId)) {
+            saveInterrupt('interrupted');
+            return;
+          }
+          const lastInterruptMs = Number(this.db.meta.get(peerInterruptLastKey(current.id)) ?? 0);
+          if (Number.isFinite(lastInterruptMs) && lastInterruptMs > 0 && Date.now() - lastInterruptMs < PEER_INTERRUPT_COOLDOWN_MS) return;
+          saveInterrupt('interrupting');
+          this.db.meta.set(peerInterruptLastKey(current.id), String(Date.now()));
+          this.recordCoordinationInterrupt(current.id, turnId);
+          try {
+            const result = await this.structured.interrupt(current);
+            if (result.outcome === 'interrupted') {
+              if (result.cancelledSteerIds.length > 0) this.markCancelledSteers(current, result.cancelledSteerIds, 'cancelled by urgent P0 peer interrupt');
+              saveInterrupt('interrupted');
+              this.appendEvent(current, { type: 'status', text: 'Interrupted the active turn for an urgent P0 peer message.', timestamp });
+              return;
+            }
+            this.clearCoordinationInterrupt(current.id, turnId);
+            if (result.outcome === 'idle') {
+              saveInterrupt('not_needed');
+              this.requestAssignmentWake();
+              return;
+            }
+            for (const message of urgent) this.db.meta.set(peerInterruptAttemptKey(message.id), '');
+            return;
+          } catch (error) {
+            this.clearCoordinationInterrupt(current.id, turnId);
+            const reason = error instanceof Error ? error.message : 'Interrupt failed.';
+            saveInterrupt('failed', reason);
+            this.appendEvent(current, { type: 'status', timestamp: nowIso(), text: `Could not interrupt the active turn for an urgent P0 peer message: ${reason}` });
+            this.logger?.warn({ err: error, sessionId: current.id }, 'Urgent P0 peer interrupt failed; message remains queued for turn completion.');
+            return;
+          }
+        }
         const peerResponse = pending().length > 0;
         if (!peerResponse && ['done', 'blocked'].includes(assignmentTask(this.db, recipient.id)?.state ?? '')) return;
         const schedule = this.heartbeats.own(recipient.id);
@@ -1001,7 +1172,6 @@ export class SessionManager {
         if (this.stopped) return;
         current = this.db.boundSessions.getById(current.id);
         const assignment = this.db.sqlite.prepare('select status from coordination_assignments where id=?').get(recipient.id) as { status: string } | undefined;
-        const prompt = workResponse ? UNATTENDED_CONTINUATION_PROMPT : PEER_WAKE_PROMPT;
         if (!allowed() || !current || this.getCurrentRestorableSession(current)?.id !== current.id
           || !assignment || (!peerResponse && assignment.status === 'finished') || current.status !== 'bound'
           || current.runFailure || current.isWorking || this.providerTurnIsWorking(current.id)
@@ -1011,7 +1181,7 @@ export class SessionManager {
           const latest = this.db.boundSessions.getById(session.id);
           expireMessages(this.db);
           if (peerResponse && !messages.some(m => !!this.db.sqlite.prepare('select 1 from coordination_messages where id=? and acknowledged_at is null').get(m.id)
-            && (messagePolicy(this.db, m.id).priority === 'P1' || dispatchEligible(this.db, m.id))))
+            && (isWakePriority(messagePolicy(this.db, m.id).priority) || dispatchEligible(this.db, m.id))))
             return {code:'inbox_settled',reason:'All wake messages expired, were acknowledged or lost dispatch eligibility before submission.'};
           if (this.stopped) return { code: 'shutdown', reason: 'The Console backend is stopping.' };
           if (peerWakePaused(this.db, recipient.id)) {
@@ -1050,6 +1220,14 @@ export class SessionManager {
         const messages = peerResponse ? readyMessages : [];
         control = continuationControl(this.db, recipient.id);
         if ((peerResponse && !messages.length) || (workResponse && !pendingContinuation(control))) return;
+        const interruptedForPeer = peerResponse && messages.some(m => {
+          if (m.key !== peerWakeAttemptKey(m.id)) return false;
+          const raw = this.db.meta.get(peerInterruptAttemptKey(m.id));
+          if (!raw) return false;
+          const attempt = JSON.parse(raw) as PeerInterruptAttempt;
+          return attempt.sessionId === current!.id && attempt.status === 'interrupted';
+        });
+        const prompt = workResponse ? UNATTENDED_CONTINUATION_PROMPT : interruptedForPeer ? PEER_INTERRUPT_PROMPT : PEER_WAKE_PROMPT;
         const timestamp = nowIso();
         const restoreRecord = this.db.meta.get(peerWakeRestoreKey(current.id));
         const restore = restoreRecord ? JSON.parse(restoreRecord) as { pid: number; restoredAt: string } : undefined;
@@ -1104,7 +1282,10 @@ export class SessionManager {
           }
           if (restoreRecord) this.db.meta.set(peerWakeRestoreKey(current.id), '');
           const updated = this.updateBoundSessionFields(current.id, { isWorking: true, lastActivityAt: timestamp, updatedAt: timestamp });
-          this.appendEvent(updated, { type: 'status', text: peerResponse ? 'Started peer-inbox response without changing continuation permission.'
+          this.appendEvent(updated, { type: 'status', text: peerResponse
+            ? interruptedForPeer
+              ? 'Started urgent peer-interrupt response without changing continuation permission.'
+              : 'Started peer-inbox response without changing continuation permission.'
             : 'Started unattended continuation of the existing authorized assignment.', timestamp });
           this.eventBus.emit({ type: 'session.updated', session: updated });
         } catch (error) {
@@ -2983,7 +3164,7 @@ export class SessionManager {
    * Stop made the provider drop messages that were queued behind the running turn (steers that had not been folded in yet). The
    * journal still says `submitted`, so each one is marked as not delivered, and the person is told once if one had no journal entry.
    */
-  private markCancelledSteers(session: BoundSession, requestIds: string[]): void {
+  private markCancelledSteers(session: BoundSession, requestIds: string[], reason = 'cancelled by Stop'): void {
     let untracked = 0;
     for (const requestId of requestIds) {
       const record = this.inputQueue.get(session.id, requestId);
@@ -2991,9 +3172,9 @@ export class SessionManager {
         untracked += 1;
         continue;
       }
-      this.saveQueuedInput(session.id, { ...record, state: 'failed', reason: 'cancelled by Stop' });
+      this.saveQueuedInput(session.id, { ...record, state: 'failed', reason });
     }
-    if (untracked > 0) this.appendStructuredStatus(session.id, 'A message sent while the turn ran was cancelled by Stop and was not delivered.');
+    if (untracked > 0) this.appendStructuredStatus(session.id, `A message sent while the turn ran was ${reason} and was not delivered.`);
   }
 
   /** The journal replaces the terminal's paste-and-confirm steps: queued, submitting (request sent), submitted. */
@@ -3395,6 +3576,7 @@ export class SessionManager {
   private handleStructuredTurnStarted(sessionId: string, turnId: string, origin: 'user' | 'provider', replay = false, adopted = false): void {
     const session = replay ? undefined : this.structuredRow(sessionId);
     if (!session) return;
+    if (!adopted) this.clearWildcardCoordinationInterrupt(sessionId);
     const at = nowIso();
     this.structuredMonitor(sessionId).turnStarted(turnId, at);
     // A turn the provider began on its own is agent activity; one Console submitted already moved recency. A turn found running

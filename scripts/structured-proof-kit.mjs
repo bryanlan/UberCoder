@@ -119,7 +119,7 @@ export const lostTurnStatusLines = entries => entries.filter(entry => entry.type
 export const consoleControlTexts = async () => {
   const { RECOVERY_PROMPT } = await import(new URL('../apps/server/dist/sessions/run-recovery.js', import.meta.url));
   const notices = await import('./coordination-notices.mjs');
-  const texts = [RECOVERY_PROMPT, notices.PEER_WAKE_PROMPT, notices.UNATTENDED_CONTINUATION_PROMPT, notices.GRANTED_RESTART_PROMPT];
+  const texts = [RECOVERY_PROMPT, notices.PEER_WAKE_PROMPT, notices.PEER_INTERRUPT_PROMPT, notices.UNATTENDED_CONTINUATION_PROMPT, notices.GRANTED_RESTART_PROMPT];
   assert.ok(texts.every(text => typeof text === 'string' && text.length > 80), 'The recovery and wake prompts must be strings.');
   return texts;
 };

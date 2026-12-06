@@ -1058,7 +1058,7 @@ describe('assignment coordination', () => {
     expect(tool.inputSchema.properties.checkout).toMatchObject({ maxLength: 4096 });
     expect(tool.inputSchema.properties.messageIds).toMatchObject({ maxItems: 100 });
     expect(tool.inputSchema.properties.awaiting).toMatchObject({ type: ['string', 'null'], maxLength: 500 });
-    expect(tool.inputSchema.properties.priority).toMatchObject({enum:['P1','P2','P3']});
+    expect(tool.inputSchema.properties.priority).toMatchObject({enum:['P0','P1','P2','P3']});
     expect(tool.description).toContain('P3 awareness by default');
     const wikiTool = JSON.parse(result.stdout).result.tools[1];
     expect(wikiTool.name).toBe('agent_wiki');

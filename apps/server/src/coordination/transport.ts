@@ -69,6 +69,9 @@ export async function dispatchCoordination(service: CoordinationService, raw: un
     throw new Error('Self-wake is scoped to the calling assignment. Omit recipient, session and priority fields.');
   }
   if (input.action === 'broadcast' && input.priority !== undefined) throw new Error('Broadcast posts use P3 category awareness and never wake recipients. Omit priority.');
+  if (input.priority === 'P0' && input.action !== 'send') {
+    throw new Error('P0 interrupting messages are only allowed on action:send. Use P1, P2, or P3 for task updates, finish, and handoff.');
+  }
   const need = <T>(value: T | undefined, name: string): T => {
     if (value === undefined) throw new Error(`${name} is required.`);
     return value;

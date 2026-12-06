@@ -10,11 +10,14 @@ export const sendOnlyKey = (id: string) => `inbox-send-only:${id}`;
 export const expiryKey = (id: string, expiresAt: string) => `inbox-expiry:${expiresAt}:${id}`;
 export const messagePolicyKey = (id: string) => `inbox-message:${id}`;
 export const acceptsMessages = (db: AppDatabase, id: string) => db.meta.get(sendOnlyKey(id)) !== 'true';
-/** Awareness mail cannot consume the storage reserved for critical delivery. Both pools remain bounded. */
+export const isInterruptPriority = (priority?: MessagePriority): boolean => priority === 'P0';
+export const isWakePriority = (priority?: MessagePriority): boolean => priority === 'P0' || priority === 'P1';
+/** Awareness mail cannot consume the storage reserved for critical delivery. P0, P1 and P2/P3 pools remain bounded separately. */
 export function hasInboxSpace(db: AppDatabase, recipientId: string, priority: MessagePriority = 'P3'): boolean {
+  const pool = priority === 'P0' ? 0 : priority === 'P1' ? 1 : 2;
   const row=db.sqlite.prepare(`select count(*) n from coordination_messages m
     join meta p on p.key='inbox-message:'||m.id where m.recipient_id=? and m.acknowledged_at is null
-    and (json_extract(p.value,'$.priority')='P1')=?`).get(recipientId,priority==='P1'?1:0) as {n:number};
+    and case json_extract(p.value,'$.priority') when 'P0' then 0 when 'P1' then 1 else 2 end = ?`).get(recipientId,pool) as {n:number};
   return row.n<100;
 }
 export const messageHash = (senderId: string, recipientId: string, text: string) =>
@@ -27,12 +30,13 @@ export function messagePolicy(db: AppDatabase, id: string): MessagePolicy {
   return JSON.parse(value) as MessagePolicy;
 }
 export function validateMessageOptions(options: MessageOptions): string | undefined {
-  if (options.priority && !['P1','P2','P3'].includes(options.priority)) throw new Error('Invalid message priority.');
+  if (options.priority && !['P0','P1','P2','P3'].includes(options.priority)) throw new Error('Invalid message priority.');
   if (options.validFor !== undefined && (!Number.isInteger(options.validFor) || options.validFor < 1 || options.validFor > DURABLE_VALID_FOR)) throw new Error('validFor must be seconds from1 to604800.');
   const wakeReason = options.wakeReason?.trim();
-  if ((options.priority === 'P1' && (!wakeReason || wakeReason.length > 300 || /[\r\n]/.test(wakeReason)))
-    || (options.wakeReason !== undefined && options.priority !== 'P1')) {
-    throw Object.assign(new Error('P1 requires wakeReason: one short line (1-300 characters) stating what is blocked now, the recipient action and why waiting for its next normal turn is too late. Use P2 for routine updates; use dispatch for an assigned task. If MCP is cached, use canonical agent-coord.mjs.'), { code: 'p1_wake_reason_required' });
+  const needsWakeReason = isWakePriority(options.priority);
+  if ((needsWakeReason && (!wakeReason || wakeReason.length > 300 || /[\r\n]/.test(wakeReason)))
+    || (options.wakeReason !== undefined && !needsWakeReason)) {
+    throw Object.assign(new Error('P0 and P1 require wakeReason: one short line (1-300 characters) stating what is blocked now (or must stop immediately for P0), the recipient action and why waiting is too late. Use P2 for routine updates; use dispatch for an assigned task. If MCP is cached, use canonical agent-coord.mjs.'), { code: 'p1_wake_reason_required' });
   }
   return wakeReason;
 }
