@@ -987,8 +987,8 @@ reasoning and `in_progress` blocks. The index watches the unified folder. Openin
 register it. The Console calls `registerConsoleConversation` when it starts, resumes or reattaches a Vibe conversation:
 provider `vibe`, the conversation's `AGENT_CONSOLE_SESSION_ID`, cwd, and the host process pid. The same client
 credential the hook would write is written under the runtime, and a later process for that conversation keeps that
-credential. The session-start context (assignment state and the
-peer-data notice) is prepended to the first prompt of a new conversation as a labelled block, and only after that
+credential. The session-start context (the short coordination introduction shared with the hook, assignment state
+and the peer-data notice) is prepended to the first prompt of a new conversation as a labelled block, and only after that
 prompt is written is the block cleared. Vibe stores block and message as one user message, so
 `parseVibeConversationFile` removes the block (`withoutSessionStartContext`) and the bubble, search and the
 wake/launch-prompt checks see only the person's words. The coordination MCP server is in `mcpServers`, as for Grok. Inbox delivery

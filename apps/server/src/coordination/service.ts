@@ -5,14 +5,13 @@ import type { AppDatabase } from '../db/database.js';
 import { BLOCKED_SUPERVISOR_HANDOFF_SQL } from '../db/schema.js';
 import { checkoutIdentity } from './git.js';
 import { peerInterruptAttemptKey, peerWakeAttemptKey, peerWakeFollowupKey, peerWakePaused, peerWakePauseDetailsKey, type PeerInterruptAttempt, type PeerWakeAttempt, type AutomaticInputPause } from './wake.js';
-import { CONTINUATION_POLICY, continuationControl, setAwaiting, saveContinuation, setContinuation } from './continuation.js';
+import { continuationControl, setAwaiting, saveContinuation, setContinuation } from './continuation.js';
 import type { GrantService } from '../grants/service.js';
 import { assignmentTask, dispatchEligible, updateTask, type TaskInput } from './tasks.js';
 import { selfWakeView, type SelfWakeInput } from './self-wake.js';
 import { HeartbeatStore, agentHeartbeatView, type HeartbeatRun } from '../heartbeats/store.js';
 import type { AgentHeartbeatAction } from '../heartbeats/validation.js';
 import { BroadcastBoard } from './broadcasts.js';
-import { GRANT_POLICY } from '../grants/schema.js';
 import { MAIL_NOTICE_INTERVAL_MS, acceptsMessages, expiryKey, expireMessages, hasInboxSpace, isInterruptPriority, isWakePriority, messageHash, messagePolicy, messagePolicyKey, migrateMessagePolicies, setMessagePolicy, validateMessageOptions, sendOnlyKey, withMessagePolicy } from './inbox-policy.js';
 
 const assignmentColumns = `id, provider, native_session_id as nativeSessionId, description, status, started_at as startedAt, last_seen_at as lastSeenAt`;
@@ -599,8 +598,7 @@ export class CoordinationService {
       const current = this.assignment(id);
       this.db.sqlite.prepare('update coordination_assignments set last_seen_at=? where id=?').run(new Date().toISOString(), id);
       const inbox = this.inbox(id, false, supply);
-      return { assignment: this.assignment(current.id), ...inbox, mailNotice: this.board.mailNotice(id, supply), continuationPolicy: CONTINUATION_POLICY,
-        grantPolicy: this.grants ? GRANT_POLICY : undefined,
+      return { assignment: this.assignment(current.id), ...inbox, mailNotice: this.board.mailNotice(id, supply),
         authority: this.grants?.authorityFor(id), latestHumanInput: this.grants?.latestHumanInput(id) };
     }).immediate();
   }

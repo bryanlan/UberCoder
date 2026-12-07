@@ -6,3 +6,5 @@ export function isCoordinationWakePrompt(text: string): boolean;
 export function scheduledWakePrompt(objective: string): string;
 export function coordinationWakeStatus(text: string): string | undefined;
 export function isScheduledWakePrompt(text: string): boolean;
+export const PEER_DATA_LEAD: string;
+export function coordinationIntroduction(input: { assignmentId: string; helper: string; unattended?: boolean; grants?: boolean }): string;

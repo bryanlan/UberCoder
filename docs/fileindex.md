@@ -294,6 +294,7 @@ Test and verification anchors:
 - `docs/peer-wake-audit.md` — measurement, warning, usage coverage and scheduler ownership contracts.
 - `packages/shared/src/coordination.ts` — browser/server coordination contracts.
 - `scripts/agent-coord.mjs` — provider lifecycle hooks, host MCP server and local operator client.
+- `scripts/coordination-notices.mjs` — fixed coordination control text: wake prompts, the session-start introduction and the peer-data delimiter, shared by the hook and the server.
 - `scripts/install-coordination.mjs` — reviewed pilot installation with private configuration backups.
 - `apps/web/src/components/CoordinationPanel.tsx` — peer work and delivery status outside the user conversation.
 - `docs/agent-coordination.md` — operating and deployment contract.

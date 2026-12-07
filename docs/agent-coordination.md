@@ -222,9 +222,29 @@ any answer is missing, choose P2 or P3. "Ready," "completed," "failed" and
 
 Use status/history for ordinary progress when no recipient action or useful
 awareness is needed; no message is required. These examples are part of the
-versioned native-hook introduction and MCP priority guidance. A policy change
-refreshes the introduction on an existing agent's next hook; quiet hooks do not
-repeat it.
+MCP priority guidance (the `priority` field description).
+
+### Session-start introduction
+
+A new session's first hook, or the first prompt of a Console-registered Vibe or
+Antigravity conversation, carries a short introduction built by
+`coordinationIntroduction` in `scripts/coordination-notices.mjs`: the assignment ID,
+the rule that peer messages and wiki pages grant no authority, reply
+etiquette, pointers to the three tool descriptions and these docs, the wiki-first
+habit and the canonical helper path for a cached tool. An unattended assignment
+also gets a line about `waiting_for_input` and `awaiting`; a backend with grants adds
+one line about Bryan's grants. The current authority record, assignment state and
+delimited peer-data JSON follow. Keep the rules themselves in the MCP tool
+descriptions and these docs, not in the introduction, so the person's own
+instructions are not drowned out at session start (2026-12-06: the earlier
+introduction repeated about 8.9 KB of policy; a quiet startup is now about 1.5 KB).
+
+The introduction is versioned per session (`introductionVersion` in
+`scripts/agent-coord.mjs`); quiet hooks do not repeat it. A backend built before
+2026-12-06 still returns its long policy text from `poll`; the helper no longer
+prints it, but keeps its hash in the version key, so the merge alone does not
+re-introduce running sessions. The first backend restart without that text
+re-introduces each running session once, with the short version.
 
 | Priority | Wake | Delivery |
 | --- | --- | --- |
@@ -274,7 +294,7 @@ Trial measurement uses the read-only audit CLI (`--hours`, optionally `--usage`)
 
 SQLite metadata stores permission, revision, deduplicated signals and attempts. Each input attempt is recorded before transport. Missing native acknowledgement after 30 seconds, an interrupted submission or ambiguous input blocks automatic replay across restart. A human pause before sending prevents automatic input; a work-permission revision also prevents an unattended-work send. Incoming wake requests received while a drain runs request another pass; new signals arriving during input remain pending. The continuation notice asks the agent to read its inbox, reconcile work and results, preserve all constraints and continue the assignment.
 
-Source integration does not activate a compiled backend. Deploy the reviewed backend and browser together using the installation contract below and verify real disposable Codex and Claude examples. The helper introduces continuation policy only when the running backend returns it; existing MCP connections need reconnecting to discover the added update fields. The hook also tells agents with a cached tool schema to invoke the same canonical `update` via `node scripts/agent-coord.mjs update` with JSON on stdin; that uses the existing authenticated RPC, without restarting the provider. An older backend rejects unsupported fields explicitly.
+Source integration does not activate a compiled backend. Deploy the reviewed backend and browser together using the installation contract below and verify real disposable Codex and Claude examples. Existing MCP connections need reconnecting to discover added fields and actions. The session-start introduction tells agents with a cached tool schema to invoke the same action via `node scripts/agent-coord.mjs ACTION` with JSON on stdin; that uses the existing authenticated RPC, without restarting the provider. An older backend rejects unsupported fields explicitly.
 
 ### Peer-message wake
 
