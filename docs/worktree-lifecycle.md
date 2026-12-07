@@ -103,6 +103,8 @@ The Waltium scheduler runs `sweep --apply` hourly. It uses the main checkout so 
 - Before retiring a worktree with uncommitted work you are not integrating, commit it to `snapshot/<lane>`. The sweep deletes the snapshot once its base reaches the default branch or after 30 days.
 - Build in the worktree's own `target/`, not a `CARGO_TARGET_DIR` under `/tmp`. Keep nothing you need in `/tmp`: it is scratch, cleared at reboot.
 - Remove a temporary container with `docker rm -v` (or run it with `--rm`), so its anonymous volume goes with it.
+- Work on a short-lived branch. The integration target is `main` unless Bryan says otherwise.
+- Symlinks normally need Bryan's approval before you delete, replace or recreate one (global `AGENTS.md`). Two cases need none: you may remove links (never their targets) inside your own finished scratch or job folders, and inside a merged worktree that holds no uncommitted or untracked work.
 
 ## Changing Console's schema
 

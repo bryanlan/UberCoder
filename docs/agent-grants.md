@@ -75,6 +75,11 @@ Sessions take no command-line flags: a request that carries a non-empty `flags` 
 The session appears in the list as **Launched by** its launcher.
 Use `launch_status` with the returned request ID to obtain the native assignment after registration.
 
+Write each launch prompt as a short, self-contained brief. The worker-brief rules (one deliverable
+per session, small tool output, and the lead-amendment clause every launch prompt carries) live in
+the `model-choice` skill, step 5; the worker side is in
+[Assignment activity and peer messages](agent-coordination.md#operating-model).
+
 `restart` takes either the original `sessionId` or `targetAssignmentId`, the lane's coordination assignment ID.
 It preserves the native conversation, assignment and inbox. The assignment ID resolves to the stored Console binding before queueing.
 It unloads the conversation, loads it again on the structured transport and starts one new turn, even if the previous assignment finished or its continuation is `waiting_for_input`.
@@ -155,6 +160,8 @@ Back up SQLite and installed builds before activation. Verify schema, served ass
 
 ## Transfer a lead's assignment
 
+A lead that finishes or hands off first records, on its successor, the grants its open work still
+needs; grants expire with the assignment that holds them.
 Before retiring a lead, call coordination `handoff` with `successorId` and `summary`.
 It transfers active grants whose `assignment_finished` expiry names that lead,
 then finishes the old assignment in one transaction. Assignment grantees naming
