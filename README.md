@@ -124,8 +124,7 @@ Frontend Vite dev server proxies `/api` and `/proxy` back to the backend.
 
 The host-level checks that drive a real Codex or Claude conversation are the opt-in structured proofs
 (`scripts/prove-structured-codex.mjs --run` and `scripts/prove-structured-claude.mjs --run`). Each starts its own isolated
-backend, spends real provider quota and removes what it started. See `docs/agent_docs/running_tests.md` for what each step
-proves.
+backend, spends real provider quota and removes what it started. See the header comments in each script for step details.
 
 ## Remote access model
 

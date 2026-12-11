@@ -153,7 +153,7 @@ The helper supplies the existing agent credentials. Run it from the native agent
 ## Verify and activate
 
 Run `agent-grants`, `agent-grant-push`, `agent-session-launches` and provider tests, then the grants page tests.
-Run the opt-in real-session proofs described in [Running Tests](agent_docs/running_tests.md).
+Run the opt-in real-session proofs (`node scripts/prove-agent-grants.mjs --run` and `node scripts/prove-granted-launches.mjs --run`, sequentially after `npm run build`).
 Deploy backend, browser, shared contracts and the canonical helper together.
 Migrations 16 and 17 add grant records, uses, subscriptions, launch requests and session launch context.
 Back up SQLite and installed builds before activation. Verify schema, served assets and surviving native process identities after restart.

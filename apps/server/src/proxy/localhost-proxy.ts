@@ -11,14 +11,22 @@ export interface ParsedProxyRequest {
   proxiedPath: string;
 }
 
+const MIN_TCP_PORT = 1;
+const MAX_TCP_PORT = 65535;
+const CANONICAL_PORT_TOKEN = /^[1-9]\d{0,4}$/;
+
+function isValidTcpPort(port: number): boolean {
+  return Number.isInteger(port) && port >= MIN_TCP_PORT && port <= MAX_TCP_PORT;
+}
+
 export function parseProxyPath(url: string | undefined): ParsedProxyRequest | undefined {
   if (!url) return undefined;
-  const match = url.match(/^\/proxy\/([^/]+)\/(\d+)(\/.*)?$/);
+  const match = url.match(/^\/proxy\/([^/]+)\/(\d+)((?:\/|\?).*)?$/);
   if (!match) return undefined;
-  const [, encodedProjectSlug, portValue, proxiedPath] = match;
-  if (!encodedProjectSlug || !portValue) return undefined;
+  const [, encodedProjectSlug, portValue, rawSuffix] = match;
+  if (!encodedProjectSlug || !portValue || !CANONICAL_PORT_TOKEN.test(portValue)) return undefined;
   const port = Number(portValue);
-  if (!Number.isInteger(port)) return undefined;
+  if (!isValidTcpPort(port)) return undefined;
 
   let projectSlug: string;
   try {
@@ -26,16 +34,29 @@ export function parseProxyPath(url: string | undefined): ParsedProxyRequest | un
   } catch {
     return undefined;
   }
+  if (
+    projectSlug.length === 0 ||
+    projectSlug === '.' ||
+    projectSlug === '..' ||
+    projectSlug.includes('/') ||
+    projectSlug.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(projectSlug)
+  ) {
+    return undefined;
+  }
+
+  const proxiedPath = !rawSuffix ? '/' : rawSuffix.startsWith('?') ? `/${rawSuffix}` : rawSuffix;
+  if (proxiedPath.startsWith('//')) return undefined;
 
   return {
     projectSlug,
     port,
-    proxiedPath: proxiedPath ?? '/',
+    proxiedPath,
   };
 }
 
 export function assertPortAllowed(allowedPorts: number[], port: number): void {
-  if (!allowedPorts.includes(port)) {
+  if (!isValidTcpPort(port) || !allowedPorts.includes(port)) {
     throw new Error(`Port ${port} is not allowlisted for this project.`);
   }
 }
