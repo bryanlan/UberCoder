@@ -10,6 +10,7 @@ import {
   PreviousTurnActiveError,
   RequestNotPendingError,
   SendRejectedError,
+  TurnNotActiveError,
   type ProviderFailure,
   type RequestResponse,
   type TransportEvent,
@@ -93,6 +94,9 @@ interface TurnState {
   origin: 'user' | 'provider';
   adopted: boolean;
   terminal: boolean;
+  /** Latest `session/prompt` JSON-RPC request id owning this turn (updated on each steer). */
+  requestId?: number;
+  startedAt: string;
   openBlock?: 'assistant' | 'reasoning';
   assistantBlock?: string;
   blockCount: number;
@@ -208,8 +212,11 @@ export class AntigravitySession implements TransportSession {
   adoptRunningTurn(record: AntigravityTurnRecord): string | undefined {
     if (this.ended || this.closing) return undefined;
     this.adoptedRequestId = record.requestId;
-    if (this.active && !this.active.terminal) return this.active.id;
-    this.beginTurn('provider', record.turnId, true);
+    if (this.active && !this.active.terminal) {
+      this.active.requestId = record.requestId;
+      return this.active.id;
+    }
+    this.beginTurn('provider', record.turnId, true, record.requestId, record.startedAt);
     this.onTurnRecord(record);
     return record.turnId;
   }
@@ -241,14 +248,66 @@ export class AntigravitySession implements TransportSession {
       }
       if (id === undefined) throw new NotSentError('The message was not sent: the request was not queued.');
       this.startupContext = undefined;
-      const record: AntigravityTurnRecord = { turnId, requestId: id, startedAt: new Date().toISOString(), ...baseline };
-      this.beginTurn('user', turnId, false);
+      const startedAt = new Date().toISOString();
+      const record: AntigravityTurnRecord = { turnId, requestId: id, startedAt, ...baseline };
+      this.beginTurn('user', turnId, false, id, startedAt);
       this.onTurnRecord(record);
       result.then(
-        (response) => this.onPromptResponse(turnId, response),
-        (error: unknown) => this.onPromptError(turnId, error),
+        (response) => this.onPromptResponse(turnId, id, response),
+        (error: unknown) => this.onPromptError(turnId, id, error),
       );
       return { turnId };
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /**
+   * Native mid-turn steering: send another `session/prompt` without cancelling the running turn.
+   * `agy acp` immediately resolves the prior `session/prompt` RPC with `end_turn` and transfers the running turn
+   * to the new request id, so turn ownership moves to the new id before awaiting the write.
+   */
+  async steer(turnId: string, input: TurnInput): Promise<void> {
+    this.assertWritable();
+    const initial = this.turnById(turnId);
+    if (!initial || initial.terminal) throw new TurnNotActiveError(turnId);
+    if (this.sending) throw new NotSentError('Antigravity is already sending a message.');
+    this.sending = true;
+    try {
+      const prefix = this.startupContext;
+      const text = prefix ? `${prefix}\n\n${input.text}` : input.text;
+      const prompt = await this.buildPrompt({ ...input, text });
+      this.assertWritable();
+      const turn = this.turnById(turnId);
+      if (!turn || turn.terminal) throw new TurnNotActiveError(turnId);
+      const baseline = this.path ? readAntigravityTurnBaseline(this.path) : {};
+      const { id, written, result } = this.client.startRequest(ACP_METHODS.prompt, { sessionId: this.nativeSessionId, prompt }, { timeoutMs: 0 });
+      result.catch(() => undefined); // prevent unhandled rejection if `written` throws before handlers attach
+      if (id === undefined) throw new NotSentError('The message was not sent: the request was not queued.');
+      const prevRequestId = turn.requestId;
+      const prevAdoptedRequestId = this.adoptedRequestId;
+      turn.requestId = id;
+      this.adoptedRequestId = undefined;
+      try {
+        await written;
+      } catch (error) {
+        if (!turn.terminal && turn.requestId === id) {
+          turn.requestId = prevRequestId;
+          this.adoptedRequestId = prevAdoptedRequestId;
+        }
+        if (error instanceof JsonRpcExitError && !error.sent) throw new NotSentError(`The message was not sent: ${this.describeError(error)}`);
+        throw error;
+      }
+      this.startupContext = undefined;
+      this.closeBlock(turn);
+      turn.hasAssistantText = false;
+      turn.sawAssistantChunk = false;
+      const record: AntigravityTurnRecord = { turnId: turn.id, requestId: id, startedAt: turn.startedAt, ...baseline };
+      this.onTurnRecord(record);
+      result.then(
+        (response) => this.onPromptResponse(turn.id, id, response),
+        (error: unknown) => this.onPromptError(turn.id, id, error),
+      );
     } finally {
       this.sending = false;
     }
@@ -311,11 +370,11 @@ export class AntigravitySession implements TransportSession {
     if (isRecord(frame.error)) {
       const code = typeof frame.error.code === 'number' ? frame.error.code : -1;
       const message = typeof frame.error.message === 'string' ? frame.error.message : 'JSON-RPC error';
-      this.onPromptError(turn.id, new JsonRpcRequestError(ACP_METHODS.prompt, code, message, frame.error.data));
+      this.onPromptError(turn.id, numeric, new JsonRpcRequestError(ACP_METHODS.prompt, code, message, frame.error.data));
       return;
     }
     if (!isRecord(frame.result) || typeof frame.result.stopReason !== 'string') return;
-    this.onPromptResponse(turn.id, frame.result);
+    this.onPromptResponse(turn.id, numeric, frame.result);
   }
 
   private assertWritable(): void {
@@ -375,8 +434,12 @@ export class AntigravitySession implements TransportSession {
     if (efforts.length > 0) this.efforts = efforts;
   }
 
-  private beginTurn(origin: 'user' | 'provider', id: string, adopted: boolean): TurnState {
-    const turn: TurnState = { id, origin, adopted, terminal: false, blockCount: 0, hasAssistantText: false, sawAssistantChunk: false, tools: new Set() };
+  private beginTurn(origin: 'user' | 'provider', id: string, adopted: boolean, requestId?: number, startedAt = new Date().toISOString()): TurnState {
+    const turn: TurnState = {
+      id, origin, adopted, terminal: false, startedAt,
+      ...(requestId !== undefined ? { requestId } : {}),
+      blockCount: 0, hasAssistantText: false, sawAssistantChunk: false, tools: new Set(),
+    };
     this.active = turn;
     this.channel.push({ type: 'turn.started', turnId: id, origin, replay: false, ...(adopted ? { adopted: true } : {}) });
     return turn;
@@ -386,9 +449,10 @@ export class AntigravitySession implements TransportSession {
     return this.active?.id === turnId ? this.active : undefined;
   }
 
-  private onPromptResponse(turnId: string, response: unknown): void {
+  private onPromptResponse(turnId: string, requestId: number, response: unknown): void {
     const turn = this.turnById(turnId);
     if (!turn || turn.terminal) return;
+    if (turn.requestId !== undefined && turn.requestId !== requestId) return;
     const record = isRecord(response) ? response : {};
     const { status, notice } = stopReasonStatus(record.stopReason, 'Antigravity');
     if (notice) this.notice('info', notice);
@@ -401,9 +465,10 @@ export class AntigravitySession implements TransportSession {
     this.finalize(turn, status, failure);
   }
 
-  private onPromptError(turnId: string, error: unknown): void {
+  private onPromptError(turnId: string, requestId: number, error: unknown): void {
     const turn = this.turnById(turnId);
     if (!turn || turn.terminal) return;
+    if (turn.requestId !== undefined && turn.requestId !== requestId) return;
     if (error instanceof JsonRpcExitError) return;
     if (error instanceof JsonRpcRequestError && isAntigravityRateLimitError(error)) {
       this.notice('warn', ANTIGRAVITY_RATE_LIMIT_NOTICE);

@@ -682,10 +682,10 @@ export class StructuredSessionService {
     return { turnId: await this.startTurn(state, input), mode: 'turn' };
   }
 
-  /** A durably queued Grok, Vibe or Antigravity correction stops the old turn once; its reply waits for the terminal before starting a new one. */
+  /** A durably queued Grok or Vibe correction stops the old turn once; its reply waits for the terminal before starting a new one. */
   async interruptForQueuedReply(session: Pick<BoundSession, 'id'>): Promise<void> {
     const state = this.sessions.get(session.id);
-    if ((state?.provider !== 'grok' && state?.provider !== 'vibe' && state?.provider !== 'antigravity') || !state.activeTurnId || state.pendingInterrupt?.turnId === state.activeTurnId) return;
+    if ((state?.provider !== 'grok' && state?.provider !== 'vibe') || !state.activeTurnId || state.pendingInterrupt?.turnId === state.activeTurnId) return;
     // This is not the person's Stop action: it must preserve the input queue and its revision.
     await this.interrupt(session);
   }

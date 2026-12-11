@@ -1,5 +1,5 @@
 // What the Antigravity plugin knows about Antigravity's ACP dialect (`agy acp`).
-// Checked against Antigravity ACP Server 1.5.19 on 2026-11-28. Standard ACP lives in transport/acp.
+// Checked against Antigravity ACP Server 1.5.29 on 2026-12-11. Standard ACP lives in transport/acp.
 
 import { spawn } from 'node:child_process';
 import type { TransportCapabilities } from '../types.js';
@@ -18,8 +18,9 @@ export const ANTIGRAVITY_CAPABILITIES: TransportCapabilities = {
   processModel: 'per-session',
   nativeIds: 'server-allocated',
   resume: 'reattach',
-  // A second prompt cannot fold into a running ACP turn. The Console cancels the turn and sends the reply next.
-  steer: 'none',
+  // `agy acp` natively steers a running turn when a second `session/prompt` arrives: it immediately settles
+  // the prior prompt RPC with `end_turn` and transfers the still-running turn (and its tools/tasks) to the new prompt.
+  steer: 'native',
   interrupt: 'terminal-follows',
   images: true,
   enforcement: 'host',

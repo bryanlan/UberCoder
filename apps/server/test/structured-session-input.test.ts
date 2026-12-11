@@ -382,6 +382,30 @@ describe('Structured human input', () => {
     expect(f.calls(session.conversationRef, 'sendTurn')).toHaveLength(2);
   });
 
+  it('steers an Antigravity turn natively mid-turn without interrupting it', async () => {
+    const f = fixture({
+      plugin: { id: 'antigravity', capabilities: { steer: 'native' } },
+      provider: { ...provider, id: 'antigravity' },
+      manager: {
+        structuredSessions: {
+          ...structuredSessionsConfig,
+          antigravity: { enabled: true, command: ['fake-antigravity'], idleUnloadMinutes: 60, env: {} },
+        },
+        modelProfiles: new ModelProfileService({ woPath: fileURLToPath(new URL('./helpers/fake-wo.mjs', import.meta.url)) }),
+      },
+    });
+    const { session } = await f.bindNew();
+    await send(f, session.id, 'investigate');
+    await settle();
+    const requestId = randomUUID();
+    const result = await send(f, session.id, 'also include summary', requestId);
+    expect(result.queuedInput).toBeUndefined();
+    expect(record(f, session.id, requestId)).toMatchObject({ state: 'submitted', turnId: 'turn-1', deliveryMode: 'steer' });
+    expect(f.calls(session.conversationRef, 'interrupt')).toHaveLength(0);
+    expect(f.calls(session.conversationRef, 'steer')).toHaveLength(1);
+    expect(f.calls(session.conversationRef, 'sendTurn')).toHaveLength(1);
+  });
+
   it('preserves consecutive Grok replies in FIFO order across the interrupted turns', async () => {
     const f = grokFixture();
     const { session } = await f.bindNew();

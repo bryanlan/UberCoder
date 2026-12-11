@@ -77,6 +77,9 @@ function chunk(sessionId, kind, text) {
 function endTurn(id, session, stopReason) {
   session.working = false;
   clearInterval(session.holdTimer);
+  session.holdTimer = undefined;
+  session.cancel = undefined;
+  session.steers = [];
   reply(id, { stopReason });
   session.promptId = undefined;
 }
@@ -86,12 +89,24 @@ function runPrompt(id, params) {
   if (!session) { fail(id, -32602, 'unknown session'); return; }
   const blocks = params.prompt ?? [];
   const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
+  // Native mid-turn steering (matches real `agy acp` 1.5.29): a second `session/prompt` while a turn runs
+  // immediately settles the prior prompt RPC with `end_turn` and transfers the active turn to the new id.
+  if (session.working && session.promptId !== undefined) {
+    const priorId = session.promptId;
+    session.promptId = id;
+    session.steers = [...(session.steers ?? []), text];
+    appendStep(session, { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+    reply(priorId, { stopReason: 'end_turn' });
+    return;
+  }
   session.working = true;
   session.promptId = id;
+  session.steers = [];
   appendStep(session, { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
 
   if (text.includes('rate-limit')) {
     session.working = false;
+    session.promptId = undefined;
     fail(id, 429, 'RESOURCE_EXHAUSTED: Google AI Pro quota exceeded');
     return;
   }
@@ -103,17 +118,19 @@ function runPrompt(id, params) {
   if (text.includes('slow')) {
     chunk(session.id, 'agent_message_chunk', 'working...');
     const finish = () => {
-      if (!session.working || session.promptId !== id) return;
-      chunk(session.id, 'agent_message_chunk', 'done');
+      if (!session.working || session.promptId === undefined) return;
+      const currentId = session.promptId;
+      const summary = session.steers?.length ? `done [${session.steers.join('; ')}]` : 'done';
+      chunk(session.id, 'agent_message_chunk', summary);
       usage(session.id, 2048);
-      appendStep(session, { source: 'MODEL', type: 'PLANNER_RESPONSE', model: `${session.model}-${session.thinking}`, content: 'done' });
-      endTurn(id, session, 'end_turn');
+      appendStep(session, { source: 'MODEL', type: 'PLANNER_RESPONSE', model: `${session.model}-${session.thinking}`, content: summary });
+      endTurn(currentId, session, 'end_turn');
     };
     session.holdTimer = setInterval(() => { if (holdFile && fs.existsSync(holdFile)) finish(); }, 20);
     session.cancel = () => {
-      if (!session.working || session.promptId !== id) return;
-      clearInterval(session.holdTimer);
-      endTurn(id, session, 'cancelled');
+      if (!session.working || session.promptId === undefined) return;
+      const currentId = session.promptId;
+      endTurn(currentId, session, 'cancelled');
     };
     return;
   }

@@ -5,17 +5,22 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ANTIGRAVITY_RATE_LIMIT_NOTICE,
+  antigravityTurnKey,
   buildAntigravityEnv,
   createAntigravityPlugin,
   type AntigravityStructuredConfig,
 } from '../src/providers/transport/antigravity/index.js';
-import { SendRejectedError, type PluginContext, type TransportEvent, type TransportSession } from '../src/providers/transport/types.js';
+import { createLineTransportFactory } from '../src/providers/transport/line-transport.js';
+import { SendRejectedError, TurnNotActiveError, type PluginContext, type TransportEvent, type TransportSession } from '../src/providers/transport/types.js';
 
 const FAKE_AGY = fileURLToPath(new URL('./helpers/fake-antigravity.mjs', import.meta.url));
+const HOST_PROGRAM = fileURLToPath(new URL('../src/providers/transport/session-host.ts', import.meta.url));
 const roots: string[] = [];
 const activeInstances: Array<{ dispose(reason: 'shutdown' | 'restart'): Promise<void> }> = [];
+const activeSessions: TransportSession[] = [];
 
 afterEach(async () => {
+  await Promise.allSettled(activeSessions.splice(0).map(session => session.close('shutdown')));
   await Promise.allSettled(activeInstances.splice(0).map(instance => instance.dispose('shutdown')));
   await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true })));
 });
@@ -27,6 +32,7 @@ async function harness() {
   const dataDir = path.join(root, 'agy-data');
   const runtimeDir = path.join(root, 'runtime');
   const logFile = path.join(root, 'agy.jsonl');
+  const holdFile = path.join(root, 'agy.hold');
   const quotaLog = path.join(root, 'quota.txt');
   const fakeQuota = path.join(root, 'fake-wo.mjs');
   await fs.mkdir(cwd, { recursive: true });
@@ -43,7 +49,7 @@ async function harness() {
     enabled: true,
     command: [process.execPath, FAKE_AGY],
     idleUnloadMinutes: 60,
-    env: { ANTIGRAVITY_DATA_DIR: dataDir, FAKE_AGY_LOG: logFile },
+    env: { ANTIGRAVITY_DATA_DIR: dataDir, FAKE_AGY_LOG: logFile, FAKE_AGY_HOLD: holdFile },
   };
   const plugin = createAntigravityPlugin({
     homeDir: root,
@@ -51,7 +57,7 @@ async function harness() {
   });
   const instance = plugin.create(config, context);
   activeInstances.push(instance);
-  return { root, cwd, dataDir, logFile, quotaLog, instance, meta };
+  return { root, cwd, dataDir, logFile, holdFile, quotaLog, instance, meta };
 }
 
 function collect(session: TransportSession): TransportEvent[] {
@@ -144,5 +150,130 @@ describe('Antigravity ACP transport plugin', () => {
     await waitFor(() => events.some(e => e.type === 'turn.started' && e.turnId === turnId));
     await session.interrupt(turnId);
     await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === turnId && e.status === 'interrupted'));
+  });
+
+  it('steers a running turn natively without cancelling, supports multiple steers, and closes only on the final prompt response', async () => {
+    const { cwd, instance, holdFile, logFile, meta } = await harness();
+    const session = await instance.start({ conversationId: 'conv-steer', cwd, policy: POLICY });
+    expect(session.capabilities.steer).toBe('native');
+    const events = collect(session);
+    await waitFor(() => events.some(e => e.type === 'session.state' && e.state === 'ready'));
+
+    const { turnId } = await session.sendTurn({ text: 'slow' });
+    await waitFor(() => events.some(e => e.type === 'turn.started' && e.turnId === turnId));
+    const initialRecord = JSON.parse(meta.get(antigravityTurnKey('conv-steer'))!) as { requestId: number };
+
+    // First mid-turn steer (also pass a different model/effort to confirm mid-turn steer does not invoke set_config_option).
+    await session.steer!(turnId, { text: 'include STEER_1', model: 'gemini-4-hydrogen', effort: 'low' });
+    const afterFirstSteer = JSON.parse(meta.get(antigravityTurnKey('conv-steer'))!) as { requestId: number };
+    expect(afterFirstSteer.requestId).toBeGreaterThan(initialRecord.requestId);
+
+    // Give the superseded prompt response time to arrive — it must NOT finalize the turn.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(events.some(e => e.type === 'turn.terminal')).toBe(false);
+    expect(session.activeTurn).toBe(turnId);
+
+    // Second consecutive steer on the same turn.
+    await session.steer!(turnId, { text: 'include STEER_2' });
+    const afterSecondSteer = JSON.parse(meta.get(antigravityTurnKey('conv-steer'))!) as { requestId: number };
+    expect(afterSecondSteer.requestId).toBeGreaterThan(afterFirstSteer.requestId);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(events.some(e => e.type === 'turn.terminal')).toBe(false);
+
+    // Release the slow turn — now the final prompt resolves and completes the turn once.
+    await fs.writeFile(holdFile, 'go');
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === turnId && e.status === 'completed'));
+    expect(events.filter(e => e.type === 'turn.terminal')).toHaveLength(1);
+    expect(events.some(e => e.type === 'item.completed' && e.kind === 'assistant' && e.assistantText?.includes('include STEER_1; include STEER_2'))).toBe(true);
+    expect(meta.get(antigravityTurnKey('conv-steer'))).toBeUndefined();
+
+    // Steering after the turn has ended rejects with TurnNotActiveError so the host starts a new turn.
+    await expect(session.steer!(turnId, { text: 'too late' })).rejects.toThrow(TurnNotActiveError);
+
+    const rpcCalls = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method: string });
+    expect(rpcCalls.filter(c => c.method === 'session/cancel')).toHaveLength(0);
+    expect(rpcCalls.filter(c => c.method === 'session/set_config_option')).toHaveLength(0);
+    expect(rpcCalls.filter(c => c.method === 'session/prompt')).toHaveLength(3);
+  });
+
+  it('interrupts cleanly after a mid-turn steer when explicit Stop is requested', async () => {
+    const { cwd, instance, logFile } = await harness();
+    const session = await instance.start({ conversationId: 'conv-steer-stop', cwd, policy: POLICY });
+    const events = collect(session);
+    await waitFor(() => events.some(e => e.type === 'session.state' && e.state === 'ready'));
+
+    const { turnId } = await session.sendTurn({ text: 'slow' });
+    await waitFor(() => events.some(e => e.type === 'turn.started' && e.turnId === turnId));
+    await session.steer!(turnId, { text: 'mid-turn steer' });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    expect(events.some(e => e.type === 'turn.terminal')).toBe(false);
+
+    await session.interrupt(turnId);
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === turnId && e.status === 'interrupted'));
+    expect(events.filter(e => e.type === 'turn.terminal')).toHaveLength(1);
+
+    const rpcCalls = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method: string });
+    expect(rpcCalls.filter(c => c.method === 'session/cancel')).toHaveLength(1);
+  });
+
+  it('steers an adopted running turn after a backend restart and ignores the superseded prompt response', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'antigravity-plugin-host-'));
+    roots.push(root);
+    const cwd = path.join(root, 'repo');
+    const dataDir = path.join(root, 'agy-data');
+    const runtimeDir = path.join(root, 'runtime');
+    const logFile = path.join(root, 'agy.jsonl');
+    const holdFile = path.join(root, 'agy.hold');
+    await fs.mkdir(cwd, { recursive: true });
+    await fs.mkdir(runtimeDir, { recursive: true });
+
+    const meta = new Map<string, string>();
+    const makeBackend = () => {
+      const log = { info: () => {}, warn: () => {} };
+      const context: PluginContext = {
+        runtimeDir,
+        log,
+        meta: { get: (k) => meta.get(k), set: (k, v) => { meta.set(k, v); }, delete: (k) => { meta.delete(k); } },
+        lineTransport: createLineTransportFactory({ runtimeDir, log, hostProgramPath: HOST_PROGRAM }),
+      };
+      const config: AntigravityStructuredConfig = {
+        enabled: true,
+        command: [process.execPath, FAKE_AGY],
+        idleUnloadMinutes: 60,
+        env: { ANTIGRAVITY_DATA_DIR: dataDir, FAKE_AGY_LOG: logFile, FAKE_AGY_HOLD: holdFile },
+      };
+      const instance = createAntigravityPlugin({ homeDir: root }).create(config, context);
+      activeInstances.push(instance);
+      return instance;
+    };
+
+    const firstBackend = makeBackend();
+    const first = await firstBackend.start({ conversationId: 'conv-adopt-steer', cwd, policy: POLICY });
+    const firstEvents = collect(first);
+    await waitFor(() => firstEvents.some(e => e.type === 'session.state' && e.state === 'ready'));
+    const { turnId } = await first.sendTurn({ text: 'slow' });
+    await waitFor(() => firstEvents.some(e => e.type === 'turn.started' && e.turnId === turnId));
+    const nativeId = first.nativeSessionId;
+    await firstBackend.dispose('shutdown');
+
+    // Reattach after backend restart and steer the still-running turn.
+    const nextBackend = makeBackend();
+    const adopted = (await nextBackend.reattach!(nativeId, { conversationId: 'conv-adopt-steer', cwd, policy: POLICY }))!;
+    expect(adopted).toBeDefined();
+    activeSessions.push(adopted);
+    expect(adopted.activeTurn).toBe(turnId);
+    const adoptedEvents = collect(adopted);
+
+    await adopted.steer!(turnId, { text: 'steered after restart' });
+    // Give the superseded adopted prompt response time to arrive via handleUnmatchedResponse — must be ignored.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(adoptedEvents.some(e => e.type === 'turn.terminal')).toBe(false);
+    expect(adopted.activeTurn).toBe(turnId);
+
+    await fs.writeFile(holdFile, 'go');
+    await waitFor(() => adoptedEvents.some(e => e.type === 'turn.terminal' && e.turnId === turnId && e.status === 'completed'));
+    expect(adoptedEvents.filter(e => e.type === 'turn.terminal')).toHaveLength(1);
+    expect(adoptedEvents.some(e => e.type === 'item.completed' && e.kind === 'assistant' && e.assistantText?.includes('steered after restart'))).toBe(true);
+    expect(meta.get(antigravityTurnKey('conv-adopt-steer'))).toBeUndefined();
   });
 });

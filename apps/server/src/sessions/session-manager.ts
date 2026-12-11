@@ -3215,7 +3215,7 @@ export class SessionManager {
       if (this.inputQueue.get(sessionId, record.requestId)?.state !== 'submitting') return;
       if (error instanceof StructuredBusyError || error instanceof PreviousTurnActiveError) {
         // Keep the message durable before interrupting an ACP turn that cannot take a native steer.
-        const stopsForReply = session.provider === 'grok' || session.provider === 'vibe' || session.provider === 'antigravity';
+        const stopsForReply = session.provider === 'grok' || session.provider === 'vibe';
         this.saveQueuedInput(sessionId, { ...record, notSentSince: undefined, reason: error instanceof StructuredBusyError
           ? stopsForReply ? 'Stopping the current turn to deliver your reply.' : 'Waiting for the running turn to finish.'
           : 'Waiting for the session to accept the message.' });
@@ -3227,9 +3227,7 @@ export class SessionManager {
             // the browser, which could restore and resubmit the same draft while this durable copy is still pending.
             this.logger?.warn({ err: interruptError, sessionId }, session.provider === 'grok'
               ? 'Grok interruption for a queued reply will be retried.'
-              : session.provider === 'antigravity'
-                ? 'Antigravity interruption for a queued reply will be retried.'
-                : 'Mistral Vibe interruption for a queued reply will be retried.');
+              : 'Mistral Vibe interruption for a queued reply will be retried.');
             this.saveQueuedInput(sessionId, { ...record, notSentSince: undefined,
               reason: 'Could not stop the current turn yet. Your reply is saved and will be retried.' });
           }
