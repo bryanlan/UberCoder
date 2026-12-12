@@ -198,6 +198,18 @@ export interface TransportInstance {
    * guard leaves it out.
    */
   noteConversationHistory?(conversationId: string, nativeSessionId: string): void;
+  /**
+   * Shared-process plugins only. Reports whether the CLI installed on disk differs from the running shared
+   * process (for example after an upgrade), so the host can unload idle sessions and recycle the process
+   * before opening or starting a new turn. Never throws.
+   */
+  needsUpgradeRecycle?(): Promise<boolean>;
+  /**
+   * Shared-process plugins only. Ends the running shared process so the next start or resume launches the
+   * updated CLI. Only called after the host has confirmed no session has active work and unloaded every
+   * loaded session of this provider.
+   */
+  recycle?(): Promise<void>;
   alive(): Promise<{ pid?: number; connected: boolean }>;
   dispose(reason: 'shutdown' | 'restart'): Promise<void>; // shared: disconnect; never kills a process that other Consoles own
 }

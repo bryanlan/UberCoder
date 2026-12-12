@@ -444,6 +444,12 @@ export class SessionManager {
         onQuestion: (sessionId, request, options) => this.handleStructuredQuestion(sessionId, request, options),
         onRequestsChanged: (sessionId) => this.publishStructuredRequests(sessionId),
         onSessionState: (sessionId, state, failure) => this.handleStructuredSessionState(sessionId, state, failure),
+        onSessionProcessChanged: (sessionId, pid) => {
+          const row = this.structuredRow(sessionId);
+          if (!row) return;
+          const updated = this.updateBoundSessionFields(sessionId, { pid });
+          if (updated) void this.verifyNativeProcessEpoch(updated);
+        },
         appendStatus: (sessionId, text) => this.appendStructuredStatus(sessionId, text),
       },
     });

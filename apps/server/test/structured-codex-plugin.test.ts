@@ -7,6 +7,7 @@ import {
   buildAppServerCommand,
   buildAppServerEnv,
   expandHome,
+  parseCodexCliVersion,
   threadConfig,
   type CodexAppServerInstance,
 } from '../src/providers/transport/codex/app-server-instance.js';
@@ -86,7 +87,7 @@ import {
 } from './helpers/codex-harness.js';
 import { createCodexAppServerPlugin } from '../src/providers/transport/codex/index.js';
 import { processStartTicks } from '../src/providers/transport/codex/process-lifetime.js';
-import { HostLineTransport, hostPaths, LineTransportSpawnError, StdioLineTransport } from '../src/providers/transport/line-transport.js';
+import { HostLineTransport, hostPaths, LineTransportSpawnError, StdioLineTransport, terminateHost } from '../src/providers/transport/line-transport.js';
 import { LineSplitter } from '../src/providers/transport/session-host.js';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -1947,6 +1948,125 @@ describe('codex instance behind a session host', () => {
     const thirdLog = new EventLog(third);
     await third.sendTurn({ text: 'three' });
     expect((await thirdLog.waitForType('turn.terminal')).status).toBe('completed');
+  });
+
+  it('parses Codex CLI versions and ignores non-Codex --version output', () => {
+    expect(parseCodexCliVersion('codex-cli 0.177.1\n')).toBe('0.177.1');
+    expect(parseCodexCliVersion('codex-cli 0.177.1-beta.2\r\n')).toBe('0.177.1-beta.2');
+    expect(parseCodexCliVersion('v22.18.0\n')).toBeUndefined();
+    expect(parseCodexCliVersion('')).toBeUndefined();
+  });
+
+  it('detects a Codex CLI upgrade and recycles the app-server once no session or tracked work remains', async () => {
+    let installedVersion: string | undefined = '0.174.0';
+    const dir = makeTempDir('codex-upgrade-');
+    cleanups.push(async () => fs.rmSync(dir, { recursive: true, force: true }));
+    const { scenarioPath, logFile } = writeScenario(dir, { version: '0.174.0', handlers: baseHandlers(THREAD) });
+    const command = [process.execPath, FAKE_APP_SERVER, scenarioPath];
+    const hostRuntimeDir = path.join(dir, 'runtime');
+    const context = makeContext(path.join(hostRuntimeDir, 'structured', 'codex'));
+    context.lineTransport = hostTransportFactory(hostRuntimeDir, context);
+    context.endHost = (hostId, graces) => terminateHost(hostRuntimeDir, hostId, context.log, graces);
+    const plugin = createCodexAppServerPlugin({
+      timings: { ...FAST_TIMINGS, versionCheckCacheMs: 0 },
+      baseEnv: { PATH: process.env.PATH },
+      clientVersion: '9.9.9',
+      detectInstalledVersion: async () => installedVersion,
+    });
+    const instance = plugin.create({ enabled: true, command, idleUnloadMinutes: 60, env: {} }, context) as CodexAppServerInstance;
+    cleanups.push(async () => {
+      await instance.dispose('shutdown');
+      await terminateHost(hostRuntimeDir, 'codex', context.log, { closeGraceMs: 300, termGraceMs: 300, staleTermGraceMs: 300 });
+    });
+
+    const first = await instance.start(OPEN_OPTIONS);
+    const firstPid = (await instance.alive()).pid!;
+    expect(await instance.needsUpgradeRecycle()).toBe(false);
+
+    // Unknown installed version never triggers a recycle.
+    installedVersion = undefined;
+    expect(await instance.needsUpgradeRecycle()).toBe(false);
+
+    // Upgrade on disk from 0.174.0 to 0.177.1.
+    installedVersion = '0.177.1';
+    writeScenario(dir, { version: '0.177.1', handlers: baseHandlers(THREAD) });
+    expect(await instance.needsUpgradeRecycle()).toBe(true);
+
+    // Refuses to kill the shared process while a session is still attached.
+    await instance.recycle();
+    expect(await instance.alive()).toEqual({ pid: firstPid, connected: true });
+
+    // Refuses to kill while restart state still records a tracked turn.
+    await first.close('release');
+    context.metaStore.set('structured-codex-turns', JSON.stringify({ [THREAD]: 'turn-in-flight' }));
+    await instance.recycle();
+    expect(await instance.alive()).toEqual({ pid: firstPid, connected: true });
+
+    // Once tracked work is clear, recycle ends the old app-server and the next open spawns 0.177.1.
+    context.metaStore.delete('structured-codex-turns');
+    await instance.recycle();
+    expect(await waitUntil(() => processStartTicks(firstPid) === undefined, 5_000, 'the stale app-server to end')).toBe(true);
+    expect(context.metaStore.has('structured-instance:codex')).toBe(false);
+    expect(await instance.needsUpgradeRecycle()).toBe(false);
+
+    const second = await instance.start(OPEN_OPTIONS);
+    const secondPid = (await instance.alive()).pid!;
+    expect(secondPid).not.toBe(firstPid);
+    expect(JSON.parse(context.metaStore.get('structured-instance:codex')!)).toMatchObject({ pid: secondPid, version: '0.177.1' });
+    expect(await instance.needsUpgradeRecycle()).toBe(false);
+    expect(startEvents(logFile)).toHaveLength(2);
+    await second.close('release');
+  });
+
+  it('recycles a surviving stale host after a backend restart before reconnecting', async () => {
+    let installedVersion: string | undefined = '0.174.0';
+    const dir = makeTempDir('codex-upgrade-restart-');
+    cleanups.push(async () => fs.rmSync(dir, { recursive: true, force: true }));
+    const { scenarioPath } = writeScenario(dir, { version: '0.174.0', handlers: baseHandlers(THREAD) });
+    const command = [process.execPath, FAKE_APP_SERVER, scenarioPath];
+    const hostRuntimeDir = path.join(dir, 'runtime');
+    const makeBackend = (meta?: Map<string, string>) => {
+      const ctx = makeContext(path.join(hostRuntimeDir, 'structured', 'codex'));
+      if (meta) for (const [k, v] of meta) ctx.metaStore.set(k, v);
+      ctx.lineTransport = hostTransportFactory(hostRuntimeDir, ctx);
+      ctx.endHost = (hostId, graces) => terminateHost(hostRuntimeDir, hostId, ctx.log, graces);
+      const plugin = createCodexAppServerPlugin({
+        timings: { ...FAST_TIMINGS, versionCheckCacheMs: 0 },
+        baseEnv: { PATH: process.env.PATH },
+        clientVersion: '9.9.9',
+        detectInstalledVersion: async () => installedVersion,
+      });
+      return {
+        ctx,
+        instance: plugin.create({ enabled: true, command, idleUnloadMinutes: 60, env: {} }, ctx) as CodexAppServerInstance,
+      };
+    };
+
+    const firstBackend = makeBackend();
+    cleanups.push(async () => {
+      await terminateHost(hostRuntimeDir, 'codex', firstBackend.ctx.log, { closeGraceMs: 300, termGraceMs: 300, staleTermGraceMs: 300 });
+    });
+    const first = await firstBackend.instance.start(OPEN_OPTIONS);
+    const firstPid = (await firstBackend.instance.alive()).pid!;
+    await first.close('release');
+    await firstBackend.instance.dispose('restart');
+    expect(processStartTicks(firstPid)).toBeDefined(); // host survived the backend restart
+
+    // Upgrade on disk while the old host is still alive behind the socket.
+    installedVersion = '0.177.1';
+    writeScenario(dir, { version: '0.177.1', handlers: baseHandlers(THREAD) });
+
+    const secondBackend = makeBackend(firstBackend.ctx.metaStore);
+    cleanups.push(() => secondBackend.instance.dispose('shutdown'));
+    expect(await secondBackend.instance.needsUpgradeRecycle()).toBe(true);
+    await secondBackend.instance.recycle();
+    expect(await waitUntil(() => processStartTicks(firstPid) === undefined, 5_000, 'the surviving stale host to end')).toBe(true);
+
+    const second = await secondBackend.instance.start(OPEN_OPTIONS);
+    const secondPid = (await secondBackend.instance.alive()).pid!;
+    expect(secondPid).not.toBe(firstPid);
+    expect(JSON.parse(secondBackend.ctx.metaStore.get('structured-instance:codex')!)).toMatchObject({ pid: secondPid, version: '0.177.1' });
+    await second.close('release');
   });
 });
 

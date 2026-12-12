@@ -66,6 +66,8 @@ export interface StructuredCallbacks {
   /** The open questions changed: one was answered or withdrawn, or the session ended. The row projects the new list. */
   onRequestsChanged(sessionId: string): void;
   onSessionState(sessionId: string, state: StructuredSessionState, failure?: ProviderFailure): void;
+  /** The conversation was unloaded or reloaded on a different shared provider process (for example after a CLI upgrade). */
+  onSessionProcessChanged?(sessionId: string, pid: number | undefined): void;
   appendStatus(sessionId: string, text: string): void;
 }
 
@@ -170,6 +172,8 @@ const PER_SESSION_HOSTS: Partial<Record<ProviderId, { hostId(sessionId: string):
 interface LoadedSession {
   readonly sessionId: string;
   readonly provider: ProviderId;
+  readonly cwd: string;
+  readonly launchContext?: AgentLaunchContext;
   readonly transport: TransportSession;
   readonly instance: TransportInstance;
   readonly epoch: string;
@@ -268,6 +272,10 @@ export class StructuredSessionService {
   /** Conversations whose last survivor lookup reached a provider process that did not answer in time (so it is not known to be gone). */
   private readonly busySurvivors = new Set<string>();
   private readonly failures = new Map<string, string>();
+  /** In-flight CLI-upgrade recycles, serialized per shared provider so concurrent opens wait on the same restart. */
+  private readonly recyclingUpgrades = new Map<ProviderId, Promise<boolean>>();
+  /** Shared-provider opens and turn starts currently past the recycle check, so a concurrent call never recycles under them. */
+  private readonly inFlightSharedWork = new Map<ProviderId, number>();
 
   constructor(options: StructuredSessionServiceOptions) {
     this.registry = options.registry;
@@ -401,7 +409,7 @@ export class StructuredSessionService {
     const options = this.openOptions(session.id, session.provider, instance, cwd, true, target, fallback, session.launchContext);
     const transport = await instance.reattach(nativeSessionId, options);
     if (!transport) return false;
-    const state = await this.register(session.id, session.provider, instance, transport, target, fallback, true);
+    const state = await this.register(session.id, session.provider, cwd, session.launchContext, instance, transport, target, fallback, true);
     this.safely(() => this.callbacks.appendStatus(session.id, 'Reconnected to the running agent process'), state);
     return true;
   }
@@ -656,17 +664,17 @@ export class StructuredSessionService {
     images?: TurnInput['images'],
     idleOnly = false,
   ): Promise<{ turnId: string; mode: 'turn' | 'steer' }> {
-    const state = this.requireLoaded(session);
+    let state = this.requireLoaded(session);
     if (images?.length && !state.transport.capabilities.images) {
       throw new StructuredUnsupportedError('This structured session cannot take image attachments.');
     }
     // The envelope in the stored message tells a terminal agent to open the files itself. A transport that attaches the images
     // natively would pay for each image twice, so the instruction is dropped from what it sends (the rows stay).
     const text = images?.length ? withoutImageInstruction(record.text) : record.text;
-    const input: TurnInput = { text, images, clientMessageId: record.requestId, ...this.modelFor(state) };
     const activeTurnId = state.activeTurnId;
     if (idleOnly && (this.turnRunning(session) || state.pendingRequests.size)) throw new StructuredBusyError();
     if (activeTurnId) {
+      const input: TurnInput = { text, images, clientMessageId: record.requestId, ...this.modelFor(state) };
       const steer = state.transport.steer?.bind(state.transport);
       if (state.transport.capabilities.steer === 'none' || !steer) throw new StructuredBusyError();
       try {
@@ -679,7 +687,14 @@ export class StructuredSessionService {
         if (!(error instanceof TurnNotActiveError)) throw error;
       }
     }
-    return { turnId: await this.startTurn(state, input), mode: 'turn' };
+    if (!this.turnRunning(session) && !state.pendingRequests.size && !state.questions.size) {
+      state = await this.reloadIfUpgraded(state);
+    }
+    const input: TurnInput = { text, images, clientMessageId: record.requestId, ...this.modelFor(state) };
+    return {
+      turnId: await this.withSharedWork(state.provider, state.instance, () => this.startTurn(state, input)),
+      mode: 'turn',
+    };
   }
 
   /** A durably queued Grok or Vibe correction stops the old turn once; its reply waits for the terminal before starting a new one. */
@@ -720,12 +735,22 @@ export class StructuredSessionService {
 
   /** Coordination wake, recovery and restart prompts. Never steers a running turn; never replays. */
   async deliverAutomatic(session: BoundSession, prompt: string): Promise<AutomaticDelivery> {
-    const state = this.sessions.get(session.id);
+    let state = this.sessions.get(session.id);
     if (!state?.loaded) return { status: 'deferred', reason: 'The structured session is not loaded.' };
     if (state.activeTurnId) return { status: 'deferred', reason: 'A turn is already running.' };
     if (state.pendingRequests.size) return { status: 'deferred', reason: 'The provider is waiting on a request.' };
+    if (!this.turnRunning(session) && !state.questions.size) {
+      try {
+        state = await this.reloadIfUpgraded(state);
+      } catch (error) {
+        return { status: 'deferred', reason: errorMessage(error) };
+      }
+    }
     try {
-      return { status: 'submitted', turnId: await this.startTurn(state, { text: prompt, ...this.modelFor(state) }) };
+      return {
+        status: 'submitted',
+        turnId: await this.withSharedWork(state.provider, state.instance, () => this.startTurn(state, { text: prompt, ...this.modelFor(state) })),
+      };
     } catch (error) {
       // Both refusals happened before anything was written, so the caller may try again later.
       if (error instanceof PreviousTurnActiveError || error instanceof NotSentError) return { status: 'deferred', reason: error.message };
@@ -868,14 +893,17 @@ export class StructuredSessionService {
     if (instance.capabilities.processModel === 'per-session' && this.sessions.get(sessionId)?.loaded) {
       throw new StructuredUnavailableError('This conversation already has a running provider process.');
     }
-    let transport: TransportSession;
-    try {
-      transport = nativeSessionId ? await instance.resume(nativeSessionId, options) : await instance.start(options);
-    } catch (error) {
-      await this.dropInstanceIfDisconnected(provider, instance);
-      throw error;
-    }
-    return await this.register(sessionId, provider, instance, transport, target, fallbackModel, nativeSessionId !== undefined);
+    await this.recycleIfUpgraded(provider, instance);
+    return await this.withSharedWork(provider, instance, async () => {
+      let transport: TransportSession;
+      try {
+        transport = nativeSessionId ? await instance.resume(nativeSessionId, options) : await instance.start(options);
+      } catch (error) {
+        await this.dropInstanceIfDisconnected(provider, instance);
+        throw error;
+      }
+      return await this.register(sessionId, provider, cwd, launchContext, instance, transport, target, fallbackModel, nativeSessionId !== undefined);
+    });
   }
 
   private openOptions(
@@ -924,10 +952,92 @@ export class StructuredSessionService {
     }
   }
 
+  private async withSharedWork<T>(provider: ProviderId, instance: TransportInstance, fn: () => Promise<T>): Promise<T> {
+    if (instance.capabilities.processModel !== 'shared') return fn();
+    this.inFlightSharedWork.set(provider, (this.inFlightSharedWork.get(provider) ?? 0) + 1);
+    try {
+      return await fn();
+    } finally {
+      const next = (this.inFlightSharedWork.get(provider) ?? 1) - 1;
+      if (next > 0) this.inFlightSharedWork.set(provider, next);
+      else this.inFlightSharedWork.delete(provider);
+    }
+  }
+
+  private isSessionIdleForRecycle(state: LoadedSession): boolean {
+    return state.loaded
+      && !state.closing
+      && state.activeTurnId === undefined
+      && state.transport.activeTurn === undefined
+      && state.transport.turnUnidentified !== true
+      && state.pendingRequests.size === 0
+      && state.questions.size === 0
+      && state.answering.size === 0
+      && !this.hasBackgroundWork({ id: state.sessionId });
+  }
+
+  private canRecycleSharedProvider(provider: ProviderId): boolean {
+    if (this.reattaching.size > 0 || this.busySurvivors.size > 0) return false;
+    if ((this.inFlightSharedWork.get(provider) ?? 0) > 0) return false;
+    for (const state of this.sessions.values()) {
+      if (state.provider === provider && !this.isSessionIdleForRecycle(state)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * When a shared-process provider's CLI was upgraded on disk and every loaded session on it is idle, cleanly unloads
+   * those idle sessions (without marking them errored) and recycles the shared process so the next open starts on the
+   * new binary. Returns true when a recycle completed.
+   */
+  private async recycleIfUpgraded(provider: ProviderId, instance: TransportInstance): Promise<boolean> {
+    if (instance.capabilities.processModel !== 'shared' || !instance.needsUpgradeRecycle || !instance.recycle) return false;
+    const inflight = this.recyclingUpgrades.get(provider);
+    if (inflight) return inflight;
+    const run = (async (): Promise<boolean> => {
+      if (!this.canRecycleSharedProvider(provider)) return false;
+      if (!await instance.needsUpgradeRecycle!()) return false;
+      if (!this.canRecycleSharedProvider(provider)) return false;
+      const idle = [...this.sessions.values()].filter(s => s.provider === provider && s.loaded);
+      await Promise.all(idle.map(s => this.unload({ id: s.sessionId, provider: s.provider })));
+      for (const s of idle) {
+        this.safely(() => this.callbacks.onSessionProcessChanged?.(s.sessionId, undefined), s);
+      }
+      // Re-check after awaiting unloads: if a new session loaded or work started meanwhile, leave the process alone.
+      if (!this.canRecycleSharedProvider(provider)) return false;
+      for (const state of this.sessions.values()) {
+        if (state.provider === provider) return false;
+      }
+      await instance.recycle!();
+      return true;
+    })().catch((error: unknown) => {
+      this.logger?.warn({ err: error, provider }, 'Recycling the shared provider process after a CLI upgrade failed.');
+      return false;
+    }).finally(() => {
+      if (this.recyclingUpgrades.get(provider) === run) this.recyclingUpgrades.delete(provider);
+    });
+    this.recyclingUpgrades.set(provider, run);
+    return run;
+  }
+
+  /** Before a new turn on an idle loaded session of a shared provider, recycle and reload if the CLI was upgraded. */
+  private async reloadIfUpgraded(state: LoadedSession): Promise<LoadedSession> {
+    if (state.instance.capabilities.processModel !== 'shared') return state;
+    const { sessionId, provider, instance, cwd, target, fallbackModel, launchContext } = state;
+    const nativeSessionId = state.transport.nativeSessionId;
+    const recycled = await this.recycleIfUpgraded(provider, instance);
+    if (!recycled && state.loaded) return state;
+    const reloaded = await this.open(sessionId, provider, cwd, nativeSessionId, target, fallbackModel ?? {}, launchContext);
+    this.safely(() => this.callbacks.onSessionProcessChanged?.(sessionId, reloaded.pid), reloaded);
+    return reloaded;
+  }
+
   /** Makes a started, resumed or reattached transport the conversation's loaded session and starts reading its events. */
   private async register(
     sessionId: string,
     provider: ProviderId,
+    cwd: string,
+    launchContext: AgentLaunchContext | undefined,
     instance: TransportInstance,
     transport: TransportSession,
     target: ModelTarget | undefined,
@@ -939,6 +1049,8 @@ export class StructuredSessionService {
     const state: LoadedSession = {
       sessionId,
       provider,
+      cwd,
+      launchContext,
       transport,
       instance,
       epoch,

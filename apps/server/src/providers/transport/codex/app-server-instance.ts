@@ -11,6 +11,7 @@
 // one is gone, or has stayed silent for APP_SERVER_UNRESPONSIVE_LIMIT_MS: failed the handshake check, or left requests on
 // the live connection unanswered, which lets go of that connection so the next use runs the check).
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,6 +83,8 @@ export interface CodexPluginOptions {
   clientVersion?: string;
   /** The clock for {@link APP_SERVER_UNRESPONSIVE_LIMIT_MS}, in milliseconds. Defaults to `Date.now`. */
   now?: () => number;
+  /** Reads the Codex CLI version installed on disk. Defaults to running `<command[0]> --version`. */
+  detectInstalledVersion?: () => Promise<string | undefined>;
 }
 
 /** What the backend knows of the app-server it is connected to: `{ pid, startTicks, bootId, startedAt, version }`. The session host's record file, not this, decides which process is adopted or ended. */
@@ -212,6 +215,25 @@ function cliVersionFromUserAgent(userAgent: string | undefined): string | undefi
   return userAgent?.match(/^[^/\s]+\/(\S+)/)?.[1];
 }
 
+/** Parses `codex-cli 0.177.1` from `codex --version` output. Non-Codex binaries (for example test `node` wrappers) return undefined. */
+export function parseCodexCliVersion(output: string): string | undefined {
+  return output.match(/^codex-cli\s+(\S+)/m)?.[1];
+}
+
+function readInstalledCodexVersion(command: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<string | undefined> {
+  const binary = command[0];
+  if (!binary) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile(binary, ['--version'], { env, timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+      if (error || typeof stdout !== 'string') {
+        resolve(undefined);
+        return;
+      }
+      resolve(parseCodexCliVersion(stdout));
+    });
+  });
+}
+
 async function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -322,6 +344,7 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly clientVersion: string;
   private readonly now: () => number;
+  private readonly detectInstalledVersion: () => Promise<string | undefined>;
   private readonly openTransport: LineTransportFactory;
   private readonly sessions = new Map<string, CodexAppServerSession>();
   /** What the next backend needs to pick up the app-server's work (questions, running turns, replay cursor), kept in the database. */
@@ -344,6 +367,7 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
   private starting: { promise: Promise<JsonRpcClient>; attachOnly: boolean } | undefined;
   private rateLimitSnapshot: CodexRateLimitSnapshot | undefined;
   private cliVersion: string | undefined;
+  private installedVersionCache: { checkedAt: number; version: string | undefined } | undefined;
   private disposed = false;
   private respawnNeeded = false;
   private warnedSessionEnv = false;
@@ -359,6 +383,8 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
     this.baseEnv = options.baseEnv ?? process.env;
     this.clientVersion = options.clientVersion ?? packageVersion();
     this.now = options.now ?? Date.now;
+    this.detectInstalledVersion = options.detectInstalledVersion
+      ?? (() => readInstalledCodexVersion(this.config.command, buildAppServerEnv(this.baseEnv, os.homedir(), this.config.env), this.timings.versionCheckTimeoutMs));
     this.restart = new CodexRestartState(context.meta);
     this.openTransport = context.lineTransport ?? createStdioLineTransportFactory({ log: { warn: (fields, message) => context.log.warn(fields, message) } });
     this.armIdleRecycle(); // a survivor nobody loads within the window is ended too
@@ -424,17 +450,81 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
       this.armIdleRecycle();
       return;
     }
+    await this.terminateAppServer(
+      'ending the codex app-server: no thread has been loaded on it for the idle window, and the threads it still holds keep their MCP servers running',
+      { idleMinutes: this.config.idleUnloadMinutes },
+    );
+  }
+
+  /**
+   * True when a running (or surviving) app-server's recorded CLI version differs from the Codex binary currently
+   * installed on disk. Never throws: if the installed version cannot be read, returns false and leaves the server alone.
+   */
+  async needsUpgradeRecycle(): Promise<boolean> {
+    if (this.disposed) return false;
+    const runningVersion = this.runningCliVersion();
+    if (!runningVersion) return false;
+    const installedVersion = await this.installedCliVersion();
+    if (!installedVersion) return false;
+    return installedVersion !== runningVersion;
+  }
+
+  /**
+   * Ends the shared app-server so the next open starts on the updated Codex CLI. Safe no-op when sessions are still
+   * attached to this instance or restart state still records an active turn or held question.
+   */
+  async recycle(): Promise<void> {
+    if (this.disposed) return;
+    if (this.starting) await this.starting.promise.catch(() => undefined);
+    if (this.recycling) await this.recycling.catch(() => undefined);
+    if (this.disposed || this.sessions.size > 0 || this.restart.hasTrackedWork()) return;
+    const runningVersion = this.runningCliVersion();
+    const installedVersion = this.installedVersionCache?.version;
+    if (!this.clientRef && !this.context.meta.get(INSTANCE_META_KEY)) return;
+    this.clearIdleRecycle();
+    await this.terminateAppServer(
+      'ending the codex app-server to pick up the updated Codex CLI',
+      { ...(runningVersion ? { runningVersion } : {}), ...(installedVersion ? { installedVersion } : {}) },
+    );
+  }
+
+  private runningCliVersion(): string | undefined {
+    const live = this.clientRef;
+    if (live && !live.exited) return this.cliVersion ?? recordedVersion(this.context.meta.get(INSTANCE_META_KEY));
+    return recordedVersion(this.context.meta.get(INSTANCE_META_KEY));
+  }
+
+  private async installedCliVersion(): Promise<string | undefined> {
+    const cacheMs = this.timings.versionCheckCacheMs;
+    const now = this.now();
+    if (cacheMs > 0 && this.installedVersionCache && now - this.installedVersionCache.checkedAt < cacheMs) {
+      return this.installedVersionCache.version;
+    }
+    let version: string | undefined;
+    try {
+      version = await this.detectInstalledVersion();
+    } catch {
+      version = undefined;
+    }
+    this.installedVersionCache = { checkedAt: now, version };
+    return version;
+  }
+
+  private async terminateAppServer(reason: string, fields: object): Promise<void> {
+    if (this.disposed || this.sessions.size > 0) return;
     const client = this.clientRef;
     const run = async (): Promise<void> => {
       if (client && !client.exited && !client.closeRequested) {
         // A planned end, like `dispose`: forget the client first so its exit is not taken for a lost process.
         this.clientRef = undefined;
+        this.cliVersion = undefined;
+        this.installedVersionCache = undefined;
         this.stopCursorTimer();
         this.hostTransport = undefined;
         this.restart.reset();
         this.context.meta.delete(INSTANCE_META_KEY);
         this.respawnNeeded = true;
-        this.log.info({ idleMinutes: this.config.idleUnloadMinutes }, 'ending the codex app-server: no thread has been loaded on it for the idle window, and the threads it still holds keep their MCP servers running');
+        this.log.info(fields, reason);
         await client.close({ terminate: true });
         return;
       }
@@ -442,7 +532,10 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
       // without a record there is nothing to end. The process is gone afterwards, and so are the questions and turns it held.
       const endHost = this.context.endHost;
       if (!endHost) return;
+      this.log.info(fields, reason);
       await endHost(HOST_ID, { closeGraceMs: this.timings.closeGraceMs, termGraceMs: this.timings.termGraceMs, staleTermGraceMs: this.timings.staleTermGraceMs });
+      this.cliVersion = undefined;
+      this.installedVersionCache = undefined;
       this.restart.reset();
       this.context.meta.delete(INSTANCE_META_KEY);
       this.respawnNeeded = true;
@@ -1042,6 +1135,8 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
     if (this.releasedClient === client) this.releasedClient = undefined;
     this.stopCursorTimer();
     if (exit.reason === 'exited') {
+      this.cliVersion = undefined;
+      this.installedVersionCache = undefined;
       this.context.meta.delete(INSTANCE_META_KEY);
       this.restart.reset(); // the process is gone, and with it the questions it held and the turns it ran
     } else {

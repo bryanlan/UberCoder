@@ -9,7 +9,7 @@ import { RealtimeEventBus } from '../src/realtime/event-bus.js';
 import { createCodexAppServerPlugin } from '../src/providers/transport/codex/index.js';
 import { TransportPluginRegistry } from '../src/providers/transport/registry.js';
 import {
-  FAKE_APP_SERVER, FAST_TIMINGS, agentMessageItem, baseHandlers, itemCompleted, receivedRequests, turnCompleted, turnObject,
+  FAKE_APP_SERVER, FAST_TIMINGS, agentMessageItem, baseHandlers, itemCompleted, receivedRequests, threadResult, turnCompleted, turnObject,
   turnStarted, userMessageItem, waitUntil, writeScenario,
 } from './helpers/codex-harness.js';
 import { createRecoveryManager, project, provider, providerSettings } from './helpers/session-fixtures.js';
@@ -26,19 +26,40 @@ function completedTurn(turnId: string, text: string) {
   };
 }
 
-async function codexFixture(turns: unknown[], scenario: Record<string, unknown> = {}, options: { bind?: boolean } = {}) {
+async function codexFixture(
+  turns: unknown[],
+  scenario: Record<string, unknown> = {},
+  options: { bind?: boolean; detectInstalledVersion?: () => Promise<string | undefined> } = {},
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'structured-codex-'));
   const rollout = path.join(root, 'rollout.jsonl');
   fs.writeFileSync(rollout, '{}\n');
   const { scenarioPath, logFile } = writeScenario(root, { ...scenario, handlers: { ...baseHandlers(THREAD, rollout), 'turn/start': turns } });
   const db = new AppDatabase(path.join(root, 'state.sqlite'));
   const registry = new TransportPluginRegistry();
-  registry.register(createCodexAppServerPlugin({ timings: FAST_TIMINGS, baseEnv: { PATH: process.env.PATH }, clientVersion: '9.9.9' }));
+  registry.register(createCodexAppServerPlugin({
+    timings: { ...FAST_TIMINGS, versionCheckCacheMs: 0 },
+    baseEnv: { PATH: process.env.PATH },
+    clientVersion: '9.9.9',
+    ...(options.detectInstalledVersion ? { detectInstalledVersion: options.detectInstalledVersion } : {}),
+  }));
   const manager = createRecoveryManager(db, root, new RealtimeEventBus(), provider, providerSettings, {
     transportPlugins: registry,
     structuredSessions: { codex: { enabled: true, command: [process.execPath, FAKE_APP_SERVER, scenarioPath], idleUnloadMinutes: 60, env: {} } },
   });
   cleanups.push(async () => { await manager.stop(); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const bindNew = () => {
+    const ref = `pending:${randomUUID()}`;
+    const at = new Date().toISOString();
+    const pending: ConversationSummary = {
+      ref, kind: 'pending', projectSlug: project.slug, provider: 'codex', title: 'New Codex conversation',
+      createdAt: at, updatedAt: at, isBound: false, degraded: false, rawMetadata: { pending: true },
+    };
+    db.pendingConversations.put(pending);
+    return manager.bindConversation({
+      project, provider, conversationRef: ref, title: pending.title, kind: 'pending',
+    });
+  };
   const pendingRef = `pending:${randomUUID()}`;
   const now = new Date().toISOString();
   const pending: ConversationSummary = {
@@ -50,7 +71,7 @@ async function codexFixture(turns: unknown[], scenario: Record<string, unknown> 
     project, provider, conversationRef: pendingRef, title: pending.title, kind: 'pending',
   });
   const session = options.bind === false ? undefined as never : await bind();
-  return { root, rollout, scenarioPath, db, manager, session, logFile, pendingRef, bind };
+  return { root, rollout, scenarioPath, db, manager, session, logFile, pendingRef, bind, bindNew };
 }
 
 describe('Structured sessions on the Codex plugin', () => {
@@ -161,5 +182,121 @@ describe('Structured sessions on the Codex plugin', () => {
     await waitUntil(() => f.db.boundSessions.getById(f.session.id)?.runFailure, 5_000, 'the run failure');
     // The turn echoed the user's message and then failed: the provider produced nothing.
     expect(f.db.boundSessions.getById(f.session.id)?.lastOutputAt).toBeUndefined();
+  });
+
+  it('recycles a stale Codex app-server on next open when existing loaded sessions are idle, without marking them errored', async () => {
+    let installedVersion = '0.174.0';
+    const f = await codexFixture([completedTurn('turn-1', 'first')], { version: '0.174.0' }, { detectInstalledVersion: async () => installedVersion });
+    const firstPid = f.session.pid!;
+    await f.manager.sendInput(f.session.id, 'first');
+    await waitUntil(() => f.db.boundSessions.getById(f.session.id)?.lastResponseAt, 5_000, 'the first turn');
+
+    // Upgrade Codex on disk while session 1 remains loaded and idle.
+    installedVersion = '0.177.1';
+    const THREAD_2 = 'thread-codex-2';
+    writeScenario(f.root, {
+      version: '0.177.1',
+      handlers: {
+        ...baseHandlers(THREAD_2, f.rollout),
+        'thread/resume': { result: { thread: { id: THREAD, preview: '', ephemeral: false, modelProvider: 'openai', createdAt: 1, updatedAt: 1, status: { type: 'idle' }, path: f.rollout, cwd: project.path, cliVersion: '0.177.1', source: 'cli', agentNickname: null, agentRole: null, gitInfo: null, name: null, turns: [] }, model: 'gpt-6.3-astra', modelProvider: 'openai', serviceTier: null, cwd: project.path, approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: { type: 'dangerFullAccess' }, reasoningEffort: 'high' } },
+        'turn/start': [completedTurn('turn-2', 'second')],
+      },
+    });
+
+    // Opening a new Codex conversation unloads the idle session cleanly and spawns 0.177.1.
+    const second = await f.bindNew();
+    expect(second.pid).toBeGreaterThan(0);
+    expect(second.pid).not.toBe(firstPid);
+    expect(JSON.parse(f.db.meta.get('structured-instance:codex')!)).toMatchObject({ pid: second.pid, version: '0.177.1' });
+    expect(receivedRequests(f.logFile, 'initialize')).toHaveLength(2);
+
+    // Session 1 stayed cleanly bound with no connection-lost error banner and resumes on the new 0.177.1 process.
+    const idleRow = f.db.boundSessions.getById(f.session.id)!;
+    expect(idleRow.status).toBe('bound');
+    expect(idleRow.pid).toBeUndefined();
+    const idleLog = fs.readFileSync(idleRow.eventLogPath!, 'utf8');
+    expect(idleLog).not.toContain('connection ended');
+
+    await f.manager.sendInput(f.session.id, 'second');
+    await waitUntil(() => receivedRequests(f.logFile, 'turn/start').length === 2, 5_000, 'the resumed turn');
+    expect(f.db.boundSessions.getById(f.session.id)?.pid).toBe(second.pid);
+  });
+
+  it('recycles a stale Codex app-server before starting a new turn on an already-loaded idle session', async () => {
+    let installedVersion = '0.174.0';
+    const f = await codexFixture([completedTurn('turn-1', 'one')], { version: '0.174.0' }, { detectInstalledVersion: async () => installedVersion });
+    const firstPid = f.session.pid!;
+    await f.manager.sendInput(f.session.id, 'first');
+    await waitUntil(() => f.db.boundSessions.getById(f.session.id)?.lastResponseAt, 5_000, 'the first turn');
+
+    // Upgrade Codex on disk while the same session stays loaded and idle.
+    installedVersion = '0.177.1';
+    writeScenario(f.root, {
+      version: '0.177.1',
+      handlers: {
+        ...baseHandlers(THREAD, f.rollout),
+        'turn/start': [completedTurn('turn-2', 'two')],
+      },
+    });
+
+    await f.manager.sendInput(f.session.id, 'second');
+    await waitUntil(() => receivedRequests(f.logFile, 'turn/start').length === 2, 5_000, 'the upgraded turn');
+    const updatedRow = f.db.boundSessions.getById(f.session.id)!;
+    expect(updatedRow.pid).toBeGreaterThan(0);
+    expect(updatedRow.pid).not.toBe(firstPid);
+    expect(JSON.parse(f.db.meta.get('structured-instance:codex')!)).toMatchObject({ pid: updatedRow.pid, version: '0.177.1' });
+    expect(fs.readFileSync(updatedRow.eventLogPath!, 'utf8')).not.toContain('connection ended');
+  });
+
+  it('waits to recycle a stale Codex app-server until active turns finish', async () => {
+    let installedVersion = '0.174.0';
+    const THREAD_2 = 'thread-codex-2';
+    const THREAD_3 = 'thread-codex-3';
+    const slowTurn = {
+      result: { turn: turnObject('turn-1', 'inProgress', null) },
+      emitAfter: [
+        turnStarted(THREAD, 'turn-1'),
+        { delayMs: 400, ...itemCompleted(THREAD, 'turn-1', agentMessageItem('item-turn-1', 'done')) },
+        { delayMs: 20, ...turnCompleted(THREAD, 'turn-1') },
+      ],
+    };
+    const f = await codexFixture([slowTurn], { version: '0.174.0' }, { bind: false, detectInstalledVersion: async () => installedVersion });
+    writeScenario(f.root, {
+      version: '0.174.0',
+      handlers: {
+        ...baseHandlers(THREAD, f.rollout),
+        'thread/start': [{ result: threadResult(THREAD, f.rollout) }, { result: threadResult(THREAD_2, f.rollout) }],
+        'turn/start': [slowTurn],
+      },
+    });
+    const first = await f.bind();
+    const firstPid = first.pid!;
+    await f.manager.sendInput(first.id, 'slow');
+    await waitUntil(() => f.db.boundSessions.getById(first.id)?.isWorking === true, 5_000, 'turn 1 to be active');
+
+    // Upgrade Codex on disk while turn-1 is still running.
+    installedVersion = '0.177.1';
+    writeScenario(f.root, {
+      version: '0.177.1',
+      handlers: {
+        ...baseHandlers(THREAD_3, f.rollout),
+        'turn/start': [completedTurn('turn-2', 'after-upgrade')],
+      },
+    });
+
+    // Opening a second session while turn-1 runs must NOT kill the shared app-server.
+    const second = await f.bindNew();
+    expect(second.pid).toBe(firstPid);
+    expect(receivedRequests(f.logFile, 'initialize')).toHaveLength(1);
+
+    // Let turn-1 finish cleanly on the original process.
+    await waitUntil(() => f.db.boundSessions.getById(first.id)?.isWorking === false && f.db.boundSessions.getById(first.id)?.lastResponseAt, 5_000, 'turn 1 to finish');
+
+    // Now that all sessions are idle, the next open recycles cleanly to 0.177.1.
+    const third = await f.bindNew();
+    expect(third.pid).toBeGreaterThan(0);
+    expect(third.pid).not.toBe(firstPid);
+    expect(JSON.parse(f.db.meta.get('structured-instance:codex')!)).toMatchObject({ pid: third.pid, version: '0.177.1' });
+    expect(receivedRequests(f.logFile, 'initialize')).toHaveLength(2);
   });
 });

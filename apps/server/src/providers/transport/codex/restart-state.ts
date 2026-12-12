@@ -192,6 +192,11 @@ export class CodexRestartState {
     this.meta.set(CURSOR_KEY, JSON.stringify(cursor));
   }
 
+  /** True when restart state still records a running turn or an unanswered user question on the current process. */
+  hasTrackedWork(): boolean {
+    return Object.keys(this.turns()).length > 0 || this.questions().length > 0;
+  }
+
   // ---- the process is gone ---------------------------------------------------------------------------
 
   /** The app-server process ended or a new one replaced it: nothing recorded about the old one is true any more. */

@@ -87,6 +87,10 @@ export interface CodexTimings {
   staleTermGraceMs: number;
   /** How often the position in the session host's output is written down while it moves (it is also written at every turn boundary). */
   cursorSaveMs: number;
+  /** How long a cached installed Codex CLI version check stays fresh before re-running `<codex> --version`. */
+  versionCheckCacheMs: number;
+  /** Timeout for running `<codex> --version` to detect a CLI upgrade on disk. */
+  versionCheckTimeoutMs: number;
 }
 
 export const DEFAULT_TIMINGS: CodexTimings = {
@@ -99,6 +103,8 @@ export const DEFAULT_TIMINGS: CodexTimings = {
   termGraceMs: 5_000,
   staleTermGraceMs: 5_000,
   cursorSaveMs: 5_000,
+  versionCheckCacheMs: 5_000,
+  versionCheckTimeoutMs: 3_000,
 };
 
 export interface CodexLogger {
