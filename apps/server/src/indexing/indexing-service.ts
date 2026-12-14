@@ -1,5 +1,4 @@
 import path from 'node:path';
-import chokidar, { type FSWatcher } from 'chokidar';
 import type { ProjectSummary, ProviderId, TreeResponse } from '@agent-console/shared';
 import { PROVIDERS } from '@agent-console/shared';
 import type { ConfigService, MergedProviderSettings } from '../config/service.js';
@@ -12,6 +11,8 @@ import { ProjectService, type ActiveProject } from '../projects/project-service.
 import { ProviderRegistry } from '../providers/registry.js';
 import { CodexProvider } from '../providers/codex-provider.js';
 import { getClaudeProjectTranscriptRoots } from '../providers/claude-provider.js';
+import { antigravityBrainRoot } from '../providers/antigravity-store.js';
+import { TranscriptDirectoryWatcher } from './transcript-directory-watcher.js';
 import type { ConversationSummary } from '@agent-console/shared';
 import { RealtimeEventBus } from '../realtime/event-bus.js';
 import { isTreeVisibleBoundSession } from '../lib/bound-session-state.js';
@@ -63,6 +64,52 @@ export function getProviderTranscriptWatchPaths(providerId: ProviderId, discover
   ];
 }
 
+const TRANSCRIPT_WATCH_SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'build']);
+
+function isInsideOrEqual(root: string, candidate: string): string[] | undefined {
+  const relative = path.relative(root, candidate);
+  if (relative === '') return [];
+  if (relative.startsWith('..') || path.isAbsolute(relative)) return undefined;
+  return relative.split(path.sep);
+}
+
+const TRANSCRIPT_WATCH_DEPTH = 4;
+
+/**
+ * Decides what the transcript watcher looks at. It watches folders, one inotify watch each, and the
+ * user-wide limit is shared with every other program, so it skips folders no file event handler
+ * reads: under an Antigravity `brain/` root only `<session>/.system_generated/logs` is descended
+ * (the per-step, scratch and upload folders beside it run to tens of thousands), and dependency,
+ * version-control and build folders are skipped everywhere. Only `.jsonl` transcripts and
+ * Antigravity's `conversation_metadata.json` report events.
+ */
+export function createTranscriptWatchFilter(input: {
+  watchPaths: string[];
+  antigravityBrainRoots: string[];
+}): { skipDirectory: (directory: string) => boolean; includeFile: (file: string) => boolean } {
+  const skipDirectory = (directory: string): boolean => {
+    for (const brainRoot of input.antigravityBrainRoots) {
+      const parts = isInsideOrEqual(brainRoot, directory);
+      if (!parts || parts.length === 0) continue;
+      if (parts.length === 1) return false;
+      if (parts[1] !== '.system_generated') return true;
+      if (parts.length === 2) return false;
+      return parts[2] !== 'logs' || parts.length > 3;
+    }
+    for (const watchPath of input.watchPaths) {
+      const parts = isInsideOrEqual(watchPath, directory);
+      if (!parts) continue;
+      return parts.some((part) => TRANSCRIPT_WATCH_SKIPPED_DIRECTORIES.has(part));
+    }
+    return false;
+  };
+  const includeFile = (file: string): boolean => {
+    const name = path.basename(file);
+    return name.endsWith('.jsonl') || name === 'conversation_metadata.json';
+  };
+  return { skipDirectory, includeFile };
+}
+
 function compareConversationTreeOrder(a: ConversationSummary, b: ConversationSummary): number {
   const aPlacedAt = a.createdAt ?? a.updatedAt;
   const bPlacedAt = b.createdAt ?? b.updatedAt;
@@ -94,7 +141,7 @@ export function getCodexTranscriptIndexDelay(eventName: string, changedPath: str
 }
 
 export class IndexingService {
-  private watchers: FSWatcher[] = [];
+  private watchers: TranscriptDirectoryWatcher[] = [];
   private refreshTimer?: NodeJS.Timeout;
   private refreshDueAt?: number;
   private readonly scopedRefreshTimers = new Map<string, NodeJS.Timeout>();
@@ -385,8 +432,9 @@ export class IndexingService {
     this.eventBus.emit({ type: 'conversation.index-updated', timestamp: nowIso() });
   }
 
-  private async collectWatchConfig(): Promise<{ watchPaths: string[] }> {
+  private async collectWatchConfig(): Promise<{ watchPaths: string[]; antigravityBrainRoots: string[] }> {
     const watchPaths = new Set<string>();
+    const antigravityBrainRoots = new Set<string>();
     const projects = await this.projectService.listActiveProjects();
     this.projectCache = projects;
     this.persistProjectMetadata(projects);
@@ -399,10 +447,14 @@ export class IndexingService {
         for (const watchPath of getProviderTranscriptWatchPaths(providerId, settings.discoveryRoot)) {
           watchPaths.add(watchPath);
         }
+        if (providerId === 'antigravity') {
+          antigravityBrainRoots.add(antigravityBrainRoot(settings.discoveryRoot));
+        }
       }
     }
     return {
       watchPaths: [...watchPaths],
+      antigravityBrainRoots: [...antigravityBrainRoots],
     };
   }
 
@@ -410,6 +462,7 @@ export class IndexingService {
     const config = await this.collectWatchConfig();
     const signature = JSON.stringify({
       watchPaths: [...config.watchPaths].sort(),
+      antigravityBrainRoots: [...config.antigravityBrainRoots].sort(),
     });
     if (signature === this.watchConfigSignature) {
       return;
@@ -423,40 +476,43 @@ export class IndexingService {
       return;
     }
 
-    this.watchers = [
-      chokidar.watch(config.watchPaths, {
-        ignoreInitial: true,
-        depth: 4,
-        ignored: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**'],
-      }),
-    ];
+    const filter = createTranscriptWatchFilter(config);
+    const watcher = new TranscriptDirectoryWatcher({
+      roots: config.watchPaths,
+      depth: TRANSCRIPT_WATCH_DEPTH,
+      skipDirectory: filter.skipDirectory,
+      includeFile: filter.includeFile,
+      onEvent: (eventName, changedPath) => this.handleTranscriptEvent(eventName, changedPath),
+      onWatchLimit: (error, directory) => {
+        console.warn(
+          `[indexing] The host refused a folder watch (${error.code}) at ${directory}; new or changed transcripts under it will not be noticed until the next restart. Watching ${watcher.watchCount} folders.`,
+        );
+      },
+    });
+    this.watchers = [watcher];
+    await watcher.start();
+    console.info(`[indexing] Watching ${watcher.watchCount} transcript folders.`);
+  }
 
-    this.watchers[0]?.on('all', (eventName, changedPath) => {
-      const claudeRefreshDelayMs = getProviderTranscriptRefreshDelay('claude', eventName, changedPath);
-      if (claudeRefreshDelayMs !== undefined) {
-        const claudeProject = this.findClaudeProjectForTranscript(changedPath);
-        if (claudeProject) {
-          this.scheduleProjectProviderRefresh(claudeProject.slug, 'claude', claudeRefreshDelayMs);
-          return;
-        }
-      }
-
-      const codexIndexDelayMs = getCodexTranscriptIndexDelay(eventName, changedPath);
-      if (codexIndexDelayMs !== undefined && this.codexProjectGroupForTranscript(changedPath)) {
-        this.scheduleCodexFileIndex(changedPath, eventName === 'change', codexIndexDelayMs);
+  private handleTranscriptEvent(eventName: string, changedPath: string): void {
+    const claudeRefreshDelayMs = getProviderTranscriptRefreshDelay('claude', eventName, changedPath);
+    if (claudeRefreshDelayMs !== undefined) {
+      const claudeProject = this.findClaudeProjectForTranscript(changedPath);
+      if (claudeProject) {
+        this.scheduleProjectProviderRefresh(claudeProject.slug, 'claude', claudeRefreshDelayMs);
         return;
       }
+    }
 
-      const providerRootRefreshDelayMs = getProviderTranscriptRefreshDelay('codex', eventName, changedPath);
-      if (providerRootRefreshDelayMs !== undefined) {
-        this.scheduleRefresh(providerRootRefreshDelayMs);
-      }
-    });
+    const codexIndexDelayMs = getCodexTranscriptIndexDelay(eventName, changedPath);
+    if (codexIndexDelayMs !== undefined && this.codexProjectGroupForTranscript(changedPath)) {
+      this.scheduleCodexFileIndex(changedPath, eventName === 'change', codexIndexDelayMs);
+      return;
+    }
 
-    for (const watcher of this.watchers) {
-      watcher.on('error', () => {
-        // Keep the app running even if the host is near its watch limit.
-      });
+    const providerRootRefreshDelayMs = getProviderTranscriptRefreshDelay('codex', eventName, changedPath);
+    if (providerRootRefreshDelayMs !== undefined) {
+      this.scheduleRefresh(providerRootRefreshDelayMs);
     }
   }
 

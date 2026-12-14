@@ -9,6 +9,7 @@ import {
   getCodexTranscriptIndexDelay,
   getProviderTranscriptRefreshDelay,
   getProviderTranscriptWatchPaths,
+  createTranscriptWatchFilter,
   IndexingService,
 } from '../src/indexing/indexing-service.js';
 import type { ActiveProject } from '../src/projects/project-service.js';
@@ -53,6 +54,29 @@ describe('IndexingService', () => {
       path.join('/state/claude', 'projects'),
       path.join('/state/claude', 'history.jsonl'),
     ]);
+  });
+
+  it('watches only transcript files and Antigravity session logs', () => {
+    const brain = '/state/antigravity/brain';
+    const { skipDirectory, includeFile } = createTranscriptWatchFilter({
+      watchPaths: ['/state/claude/projects', brain, '/state/antigravity/cache/conversation_metadata.json'],
+      antigravityBrainRoots: [brain],
+    });
+    expect(skipDirectory(brain)).toBe(false);
+    expect(skipDirectory(`${brain}/s1`)).toBe(false);
+    expect(skipDirectory(`${brain}/s1/.system_generated`)).toBe(false);
+    expect(skipDirectory(`${brain}/s1/.system_generated/logs`)).toBe(false);
+    expect(skipDirectory(`${brain}/s1/.system_generated/steps`)).toBe(true);
+    expect(skipDirectory(`${brain}/s1/.system_generated/steps/12`)).toBe(true);
+    expect(skipDirectory(`${brain}/s1/scratch`)).toBe(true);
+    expect(skipDirectory(`${brain}/s1/.user_uploaded`)).toBe(true);
+    expect(skipDirectory(`${brain}/s1/.system_generated/logs/extra`)).toBe(true);
+    expect(skipDirectory('/state/claude/projects/demo/chat/subagents')).toBe(false);
+    expect(skipDirectory('/state/claude/projects/demo/node_modules')).toBe(true);
+    expect(skipDirectory('/state/claude/projects/demo/.git')).toBe(true);
+    expect(includeFile(`${brain}/s1/.system_generated/logs/transcript_full.jsonl`)).toBe(true);
+    expect(includeFile('/state/antigravity/cache/conversation_metadata.json')).toBe(true);
+    expect(includeFile('/state/claude/projects/demo/chat/tool-results/out.txt')).toBe(false);
   });
 
   it('refreshes changed Claude transcripts without broadening Codex discovery events', () => {
