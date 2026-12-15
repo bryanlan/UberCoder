@@ -15,8 +15,13 @@ function agentControlledField(session: BoundSession): { agentControlled?: { laun
   return session.launchContext ? { agentControlled: agentDrivenBy(session.launchContext) } : {};
 }
 
-function isActiveSessionStatus(status: BoundSession['status']): boolean {
-  return status === 'starting' || status === 'bound' || status === 'releasing';
+function isVisibleBoundSession(session: BoundSession): boolean {
+  if (session.status === 'starting' || session.status === 'bound' || session.status === 'releasing') {
+    return session.shouldRestore !== false;
+  }
+  return session.status === 'error'
+    && session.shouldRestore === true
+    && !session.conversationRef.startsWith('pending:');
 }
 
 function getConversationUpdatedAtFromSession(session: BoundSession): string {
@@ -53,7 +58,7 @@ export function applySessionUpdateToTree(current: TreeResponse | undefined, sess
     return current;
   }
 
-  const active = isActiveSessionStatus(session.status);
+  const active = isVisibleBoundSession(session);
   const previous = current.boundSessions.find((item) => item.id === session.id);
   // An update built before the person's reply was recorded must not make the chat agent-driven again.
   const repliedAt = session.launchContext?.humanRepliedAt ?? previous?.launchContext?.humanRepliedAt;
@@ -189,7 +194,7 @@ export function applySessionUpdateToTimeline(
     return current;
   }
 
-  const active = isActiveSessionStatus(session.status);
+  const active = isVisibleBoundSession(session);
   const nextRef = current.boundSession?.id === session.id
     ? session.conversationRef
     : current.conversation.ref;

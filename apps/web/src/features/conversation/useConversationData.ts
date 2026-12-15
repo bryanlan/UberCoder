@@ -257,22 +257,23 @@ export function useConversationData({
         selectedMetaTimeline, selectedProjectSlug, selectedProvider, selectedConversationRef,
       )) return;
     resumeSelectionRef.current.consumed = true;
-    if (selectedBoundSession && isBoundSessionSuspended(selectedBoundSession)) {
+    if (selectedBoundSession && (isBoundSessionSuspended(selectedBoundSession) || selectedBoundSession.status === 'error')) {
       void resumeSelectedSession(selectedBoundSession.id, selectedProjectSlug!, selectedProvider!, selectedConversationRef!);
     }
   }, [authenticated, csrfToken, metaQuery.isFetching, resumeSelectedSession, selectedBoundSession, selectedConversationRef,
     selectedMetaTimeline, selectedProjectSlug, selectedProvider, selectionKey]);
 
   const retryResume = useCallback(async (): Promise<void> => {
-    if (!selectedBoundSession || !isBoundSessionSuspended(selectedBoundSession) || !selectedProjectSlug || !selectedProvider || !selectedConversationRef) return;
+    if (!selectedBoundSession || (!isBoundSessionSuspended(selectedBoundSession) && selectedBoundSession.status !== 'error') || !selectedProjectSlug || !selectedProvider || !selectedConversationRef) return;
     await resumeSelectedSession(selectedBoundSession.id, selectedProjectSlug, selectedProvider, selectedConversationRef);
   }, [resumeSelectedSession, selectedBoundSession, selectedConversationRef, selectedProjectSlug, selectedProvider]);
 
+  const sessionInactive = isBoundSessionSuspended(selectedBoundSession) || selectedBoundSession?.status === 'error';
   const liveScreenQuery = useQuery({
     queryKey: sessionScreenQueryKey(selectedBoundSession?.id),
     queryFn: () => api.sessionScreen(selectedBoundSession!.id),
-    enabled: Boolean(selectedBoundSession?.id && !isBoundSessionSuspended(selectedBoundSession)),
-    refetchInterval: selectedBoundSession && !isBoundSessionSuspended(selectedBoundSession) ? 1000 : false,
+    enabled: Boolean(selectedBoundSession?.id && !sessionInactive),
+    refetchInterval: selectedBoundSession && !sessionInactive ? 1000 : false,
   });
 
   const messagesQuery = useInfiniteQuery({
@@ -328,7 +329,7 @@ export function useConversationData({
     if (!meta) {
       return undefined;
     }
-    const liveScreenData = isBoundSessionSuspended(selectedBoundSession) ? undefined : liveScreenQuery.data;
+    const liveScreenData = sessionInactive ? undefined : liveScreenQuery.data;
     const refreshedLiveScreen = liveScreenData && liveScreenData.session.id === selectedBoundSession?.id
       ? liveScreenData.screen
       : undefined;
@@ -337,7 +338,7 @@ export function useConversationData({
       ...meta,
       boundSession: refreshedBoundSession,
       messages: pagedTimelineMessages,
-      liveScreen: isBoundSessionSuspended(selectedBoundSession) ? undefined : refreshedLiveScreen ?? meta.liveScreen,
+      liveScreen: sessionInactive ? undefined : refreshedLiveScreen ?? meta.liveScreen,
       messagePage: messagePages.at(-1)?.messagePage ?? meta.messagePage,
     };
   }, [
@@ -345,10 +346,12 @@ export function useConversationData({
     messagePages,
     pagedTimelineMessages,
     selectedBoundSession?.id,
+    selectedBoundSession?.status,
     selectedBoundSession?.manualSuspendedAt,
     selectedBoundSession?.pressureSuspendedAt,
     selectedBoundSession?.idleSuspendedAt,
     selectedMetaTimeline,
+    sessionInactive,
   ]);
 
   const boundSession = timeline?.boundSession;

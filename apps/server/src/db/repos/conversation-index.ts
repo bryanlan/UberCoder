@@ -156,6 +156,14 @@ export class ConversationIndexRepo {
     return row?.title;
   }
 
+  listProjectSlugsForConversation(provider: string, ref: string): string[] {
+    const rows = this.sqlite.prepare(`
+      select distinct project_slug from conversation_index
+      where provider = ? and ref = ?
+    `).all(provider, ref) as Array<{ project_slug: string }>;
+    return rows.map((row) => String(row.project_slug));
+  }
+
   hasRows(): boolean {
     const row = this.sqlite.prepare(`select 1 from conversation_index limit 1`).get() as { 1: number } | undefined;
     return Boolean(row);

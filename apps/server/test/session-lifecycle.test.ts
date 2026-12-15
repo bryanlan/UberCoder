@@ -119,4 +119,41 @@ describe('SessionManager lifecycle', () => {
     expect(eventLog()).toContain('Failed to restore session: provider is disabled.');
     expect(firstFailure.lastActivityAt).toBe(session.lastActivityAt);
   });
+
+  it('keeps an idle-suspended session visible after a failed resume and retries it in reconciliation up to the cap', async () => {
+    const f = fixture();
+    const session = await f.manager.bindConversation({ project, provider, conversationRef: 'idle-resume-failure', title: 'Serena review', kind: 'history' });
+    await f.plugin.instance!.dispose('restart');
+    await settle();
+    f.db.boundSessions.setIdleSuspendedAt(session.id, '2026-03-07T09:00:00.000Z');
+
+    let shouldFail = true;
+    const create = f.plugin.create.bind(f.plugin);
+    f.plugin.create = (config, context) => {
+      const instance = create(config, context);
+      instance.failResume = shouldFail;
+      return instance;
+    };
+
+    await expect(f.manager.resumeSession(session.id)).rejects.toThrow('The provider session could not be resumed');
+    const failed = f.db.boundSessions.getById(session.id)!;
+    expect(failed.status).toBe('error');
+    expect(failed.idleSuspendedAt).toBe('2026-03-07T09:00:00.000Z');
+    expect(f.manager.listActiveSessions().map((row) => row.id)).toContain(session.id);
+
+    // Reconciliation retries up to 3 times while idle-suspended + errored, then stops hammering.
+    const resumesBefore = f.resumes().length;
+    await f.manager.reconcileSessions();
+    await f.manager.reconcileSessions();
+    await f.manager.reconcileSessions();
+    await f.manager.reconcileSessions();
+    expect(f.resumes().length - resumesBefore).toBe(3);
+
+    // Once the provider recovers, an explicit resume succeeds and clears idle suspension.
+    shouldFail = false;
+    if (f.plugin.instance) f.plugin.instance.failResume = false;
+    const resumed = await f.manager.resumeSession(session.id);
+    expect(resumed.status).toBe('bound');
+    expect(resumed.idleSuspendedAt).toBeUndefined();
+  });
 });

@@ -1,11 +1,13 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConversationSummary } from '@agent-console/shared';
 import { AppDatabase } from '../src/db/database.js';
 import type { MergedProviderSettings } from '../src/config/service.js';
 import {
+  getAntigravityTranscriptIndexDelay,
   getCodexTranscriptIndexDelay,
   getProviderTranscriptRefreshDelay,
   getProviderTranscriptWatchPaths,
@@ -13,6 +15,11 @@ import {
   IndexingService,
 } from '../src/indexing/indexing-service.js';
 import type { ActiveProject } from '../src/projects/project-service.js';
+import { AntigravityProvider } from '../src/providers/antigravity-provider.js';
+import {
+  antigravityMetadataPath,
+  antigravityTranscriptPath,
+} from '../src/providers/antigravity-store.js';
 import { CodexProvider } from '../src/providers/codex-provider.js';
 import { RealtimeEventBus } from '../src/realtime/event-bus.js';
 
@@ -91,6 +98,146 @@ describe('IndexingService', () => {
     expect(getCodexTranscriptIndexDelay('change', '/state/codex/sessions/2026/11/22/rollout-a.jsonl')).toBe(20_000);
     expect(getCodexTranscriptIndexDelay('unlink', '/state/codex/sessions/2026/11/22/rollout-a.jsonl')).toBeUndefined();
     expect(getCodexTranscriptIndexDelay('add', '/state/codex/sessions/notes.txt')).toBeUndefined();
+  });
+
+  it('indexes new/changed Antigravity transcripts and metadata without matching chunks or unrelated files', () => {
+    expect(getAntigravityTranscriptIndexDelay('add', '/state/agy/brain/s1/.system_generated/logs/transcript_full.jsonl')).toBe(2_000);
+    expect(getAntigravityTranscriptIndexDelay('change', '/state/agy/brain/s1/.system_generated/logs/transcript_full.jsonl')).toBe(20_000);
+    expect(getAntigravityTranscriptIndexDelay('change', '/state/agy/brain/s1/.system_generated/logs/transcript.jsonl')).toBe(20_000);
+    expect(getAntigravityTranscriptIndexDelay('change', '/state/agy/cache/conversation_metadata.json')).toBe(2_000);
+    expect(getAntigravityTranscriptIndexDelay('change', '/state/agy/brain/s1/.system_generated/logs/chunks/transcript/00000000.jsonl')).toBeUndefined();
+    expect(getAntigravityTranscriptIndexDelay('unlink', '/state/agy/brain/s1/.system_generated/logs/transcript_full.jsonl')).toBeUndefined();
+  });
+
+  it('catches up Antigravity chats owned via bound sessions or metadata without leaking into sibling projects', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-console-agy-indexing-'));
+    const dataDir = path.join(tempDir, 'antigravity-cli');
+    const demoPath = path.join(tempDir, 'demo');
+    const otherPath = path.join(tempDir, 'other');
+    await fs.mkdir(demoPath, { recursive: true });
+    await fs.mkdir(otherPath, { recursive: true });
+    const demoProject: ActiveProject = { ...project, path: demoPath, rootPath: demoPath, matchPaths: [demoPath] };
+    const otherProject: ActiveProject = {
+      ...project,
+      slug: 'other',
+      directoryName: 'other',
+      displayName: 'Other',
+      path: otherPath,
+      rootPath: otherPath,
+      matchPaths: [otherPath],
+    };
+
+    const writeTranscript = async (sessionId: string, userText: string, assistantText: string) => {
+      const filePath = antigravityTranscriptPath(dataDir, sessionId);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, [
+        { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-09T17:52:00Z', content: `<USER_REQUEST>\n${userText}\n</USER_REQUEST>` },
+        { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-09T17:54:00Z', model: 'gemini-4-neon-high', content: assistantText },
+      ].map((step) => JSON.stringify(step)).join('\n') + '\n');
+      return filePath;
+    };
+
+    // 1. Console-started session with NO conversation_metadata.json entry (owned via bound_sessions)
+    await writeTranscript('console-only-session', 'Check Serena developed world allocation', 'She actually holds 20% in Developed World.');
+    // 2. CLI-started session owned via conversation_metadata.json WorkspaceURIs
+    await writeTranscript('cli-meta-session', 'Inspect portfolio drift', 'Drift is within tolerance.');
+    // 3. Unowned session (no metadata workspace and no Console session) should not leak into either project
+    await writeTranscript('unowned-session', 'Scratch note', 'Ignored.');
+
+    const metaFile = antigravityMetadataPath(dataDir);
+    await fs.mkdir(path.dirname(metaFile), { recursive: true });
+    await fs.writeFile(metaFile, JSON.stringify({
+      conversations: {
+        'cli-meta-session': {
+          summary: {
+            ID: 'cli-meta-session',
+            Title: 'Initial CLI Title',
+            UpdatedAt: '2026-12-09T17:54:00Z',
+            WorkspaceURIs: [pathToFileURL(otherPath).href],
+            Internal: false,
+          },
+          is_internal: false,
+        },
+      },
+    }));
+
+    const db = new AppDatabase(path.join(tempDir, 'agent-console.sqlite'));
+    db.boundSessions.upsert({
+      id: 'session-console-only',
+      provider: 'antigravity',
+      projectSlug: demoProject.slug,
+      conversationRef: 'console-only-session',
+      status: 'bound',
+      shouldRestore: true,
+      title: 'Prepare for Serena meeting',
+      startedAt: '2026-12-07T14:55:00Z',
+      updatedAt: '2026-12-09T17:54:00Z',
+    });
+
+    const events: unknown[] = [];
+    const eventBus = new RealtimeEventBus();
+    eventBus.subscribe((event) => events.push(event));
+    const provider = new AntigravityProvider(db.transcriptParseCache);
+    const indexing = new IndexingService(
+      { getProjectsRoot: () => tempDir } as never,
+      {
+        listActiveProjects: async () => [demoProject, otherProject],
+        getMergedProviderSettings: (_proj: ActiveProject, providerId: string) => ({
+          id: providerId,
+          enabled: providerId === 'antigravity',
+          discoveryRoot: dataDir,
+        }),
+      } as never,
+      { get: () => provider } as never,
+      db,
+      eventBus,
+    );
+
+    await indexing.catchUpAntigravityHistory();
+
+    expect(db.conversationIndex.get(demoProject.slug, 'antigravity', 'console-only-session')).toMatchObject({
+      ref: 'console-only-session',
+      title: 'Check Serena developed world allocation',
+      updatedAt: '2026-12-09T17:54:00Z',
+    });
+    expect(db.conversationIndex.get(otherProject.slug, 'antigravity', 'console-only-session')).toBeUndefined();
+    expect(db.conversationIndex.get(otherProject.slug, 'antigravity', 'cli-meta-session')?.title).toBe('Initial CLI Title');
+    expect(db.conversationIndex.get(demoProject.slug, 'antigravity', 'unowned-session')).toBeUndefined();
+    expect(db.conversationIndex.get(otherProject.slug, 'antigravity', 'unowned-session')).toBeUndefined();
+
+    // Full-text search now finds the Antigravity conversation content.
+    const hits = await db.searchIndex.search('Developed World', 10);
+    expect(hits.map((hit) => hit.conversationRef)).toContain('console-only-session');
+
+    // Updating only conversation_metadata.json refreshes the indexed and searchable title.
+    events.length = 0;
+    await fs.writeFile(metaFile, JSON.stringify({
+      conversations: {
+        'cli-meta-session': {
+          summary: {
+            ID: 'cli-meta-session',
+            Title: 'Renamed CLI Portfolio Drift',
+            UpdatedAt: '2026-12-09T18:00:00Z',
+            WorkspaceURIs: [pathToFileURL(otherPath).href],
+            Internal: false,
+          },
+          is_internal: false,
+        },
+      },
+    }));
+    await indexing.catchUpAntigravityHistory(dataDir);
+    expect(db.conversationIndex.get(otherProject.slug, 'antigravity', 'cli-meta-session')?.title).toBe('Renamed CLI Portfolio Drift');
+    const renamedHits = await db.searchIndex.search('tolerance', 10);
+    expect(renamedHits.find((hit) => hit.conversationRef === 'cli-meta-session')?.conversationTitle).toBe('Renamed CLI Portfolio Drift');
+
+    // A no-op pass skips everything and emits no events.
+    events.length = 0;
+    await indexing.catchUpAntigravityHistory(dataDir);
+    expect(events).toEqual([]);
+
+    await indexing.stop();
+    await db.searchIndex.close();
+    db.close();
   });
 
   it('indexes a growing Codex chat once per write burst, every ten minutes once titled and every two before', async () => {

@@ -371,4 +371,44 @@ describe('realtime reducers', () => {
       agentControlled: { launcherName: 'Planner lead' },
     });
   });
+
+  it('keeps restorable non-pending errored sessions visible in tree and timeline, while dropping errored pending or non-restorable sessions', () => {
+    const indexed = tree([{
+      ref: 'serena-chat',
+      kind: 'history',
+      projectSlug: 'demo',
+      provider: 'codex',
+      title: 'Prepare for Serena meeting',
+      updatedAt: baseTime,
+      isBound: true,
+      boundSessionId: 'session-1',
+      degraded: false,
+    }]);
+    const liveSession = session({ conversationRef: 'serena-chat', title: 'Prepare for Serena meeting' });
+    const erroredRestorable = { ...liveSession, status: 'error' as const, shouldRestore: true };
+
+    const updatedTree = applySessionUpdateToTree(indexed, erroredRestorable);
+    expect(updatedTree?.boundSessions.map((item) => [item.id, item.status])).toEqual([['session-1', 'error']]);
+    expect(updatedTree?.projects[0]?.providers.codex.conversations[0]).toMatchObject({
+      ref: 'serena-chat',
+      isBound: true,
+      boundSessionId: 'session-1',
+    });
+
+    const timeline = conversationTimeline({ conversationRef: 'serena-chat', boundSession: liveSession });
+    const updatedTimeline = applySessionUpdateToTimeline(timeline, erroredRestorable);
+    expect(updatedTimeline?.boundSession).toMatchObject({ id: 'session-1', status: 'error' });
+    expect(updatedTimeline?.conversation.isBound).toBe(true);
+
+    // Non-restorable error is removed.
+    const droppedNonRestorable = applySessionUpdateToTree(updatedTree, { ...erroredRestorable, shouldRestore: false });
+    expect(droppedNonRestorable?.boundSessions).toEqual([]);
+
+    // Errored pending session is removed.
+    const pendingErrored = applySessionUpdateToTree(
+      applySessionUpdateToTree(tree(), session({ conversationRef: 'pending:one' })),
+      session({ conversationRef: 'pending:one', status: 'error', shouldRestore: true }),
+    );
+    expect(pendingErrored?.boundSessions).toEqual([]);
+  });
 });

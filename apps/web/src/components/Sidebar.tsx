@@ -224,6 +224,7 @@ function ConversationLink({
   closeDisabled,
   lastInteractionAt,
   lastResponseAt,
+  sessionStatus,
   isWorking,
   manualSuspendedAt,
   pressureSuspendedAt,
@@ -252,6 +253,7 @@ function ConversationLink({
   closeDisabled: boolean;
   lastInteractionAt?: string;
   lastResponseAt?: string;
+  sessionStatus?: import('@agent-console/shared').BoundSessionStatus;
   isWorking: boolean;
   manualSuspendedAt?: string;
   pressureSuspendedAt?: string;
@@ -270,7 +272,10 @@ function ConversationLink({
   const href = `/projects/${encodeURIComponent(project.slug)}/${provider}/${encodeURIComponent(conversationRef)}`;
   const active = location.pathname === href;
   const suspended = Boolean(manualSuspendedAt || pressureSuspendedAt || idleSuspendedAt);
-  const indicatorClassName = conversationStatusClasses[getConversationStatusColor(isBound, lastResponseAt, isWorking, nowMs, runFailure)];
+  const restoreError = isBound && sessionStatus === 'error';
+  const indicatorClassName = restoreError
+    ? 'bg-rose-500'
+    : conversationStatusClasses[getConversationStatusColor(isBound, lastResponseAt, isWorking, nowMs, runFailure)];
 
   async function submitRename(): Promise<void> {
     const nextTitle = draftTitle.trim();
@@ -354,7 +359,7 @@ function ConversationLink({
         <span
           className={clsx('h-2.5 w-2.5 rounded-full', indicatorClassName)}
           title={[
-            !isBound ? 'History' : isWorking ? 'AI is thinking' : runFailure && runFailure.status !== 'retrying' ? 'Provider stopped · review failure' : lastResponseAt ? `Ready for you · response ${formatRelativeAge(lastResponseAt, nowMs)}` : 'No completed response yet',
+            !isBound ? 'History' : restoreError ? 'Restore failed · select to retry' : isWorking ? 'AI is thinking' : runFailure && runFailure.status !== 'retrying' ? 'Provider stopped · review failure' : lastResponseAt ? `Ready for you · response ${formatRelativeAge(lastResponseAt, nowMs)}` : 'No completed response yet',
             pressureSuspendedAt ? 'Suspended to free memory · select to resume' : manualSuspendedAt ? 'Suspended · select to resume' : idleSuspendedAt ? 'Asleep after extended idle · select to resume' : undefined,
             `Last activity: ${formatRelativeAge(lastInteractionAt, nowMs)}`,
             autoTrackedAt ? `Auto-tracked: ${formatRelativeAge(autoTrackedAt, nowMs)}` : undefined,
@@ -365,10 +370,10 @@ function ConversationLink({
         ) : null}
         <div className="min-w-0 flex-1">
           <TitleTooltip text={title} className="line-clamp-1 min-w-0" />
-          <div className="mobile-chat-preview mt-0.5 hidden truncate text-xs text-slate-500">{excerpt || (suspended ? 'Select to resume' : !isBound ? 'History' : runFailure ? 'Check session status' : isWorking ? 'Working' : 'Ready')}</div>
+          <div className="mobile-chat-preview mt-0.5 hidden truncate text-xs text-slate-500">{excerpt || (restoreError ? 'Restore failed · select to retry' : suspended ? 'Select to resume' : !isBound ? 'History' : runFailure ? 'Check session status' : isWorking ? 'Working' : 'Ready')}</div>
         </div>
         {launcherName && <span className="hidden shrink-0 text-[10px] text-sky-300 md:inline" title={`Launched by ${launcherName} under Bryan's standing grants`}>Launched by {launcherName.slice(0, 24)}</span>}
-        {suspended && <span className="shrink-0 rounded bg-slate-700/70 px-1.5 text-xs text-slate-200">Suspended</span>}
+        {restoreError ? <span className="shrink-0 rounded bg-rose-500/15 px-1.5 text-xs text-rose-200">Restore failed</span> : suspended && <span className="shrink-0 rounded bg-slate-700/70 px-1.5 text-xs text-slate-200">Suspended</span>}
         {runFailure && <span className="shrink-0 rounded bg-amber-400/15 px-1.5 text-xs text-amber-200" title={runFailure.message}>
           {runFailure.status === 'scheduled' ? 'Retry scheduled' : runFailure.status === 'retrying' ? 'Retrying' : 'Stopped'}
         </span>}
@@ -803,7 +808,7 @@ function ProjectSection({
       <div className="ml-7 mt-2 border-l border-slate-800 pl-3">
         {project.combinedConversations.length > 0 ? (
           <div className="space-y-1">
-            {displayedConversations.map(({ provider, conversation, activityTimestamp, lastResponseAt, isWorking, manualSuspendedAt, pressureSuspendedAt, idleSuspendedAt, autoTrackedAt, runFailure, launchContext }) => (
+            {displayedConversations.map(({ provider, conversation, activityTimestamp, lastResponseAt, sessionStatus, isWorking, manualSuspendedAt, pressureSuspendedAt, idleSuspendedAt, autoTrackedAt, runFailure, launchContext }) => (
               <ConversationLink
                 key={`${provider}:${conversation.ref}`}
                 nowMs={nowMs}
@@ -825,6 +830,7 @@ function ProjectSection({
                 closeDisabled={Boolean(closingConversationKey)}
                 lastInteractionAt={activityTimestamp}
                 lastResponseAt={lastResponseAt}
+                sessionStatus={sessionStatus}
                 isWorking={isWorking}
                 manualSuspendedAt={manualSuspendedAt}
                 pressureSuspendedAt={pressureSuspendedAt}

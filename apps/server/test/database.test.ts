@@ -666,7 +666,7 @@ describe('AppDatabase', () => {
     db.close();
   });
 
-  it('does not mark indexed conversations bound from errored restorable sessions', async () => {
+  it('keeps indexed conversations bound from errored restorable sessions but not non-restorable ones', async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-console-db-'));
     const db = new AppDatabase(path.join(tempDir, 'agent-console.sqlite'));
 
@@ -676,6 +676,15 @@ describe('AppDatabase', () => {
       projectSlug: 'demo',
       provider: 'claude',
       title: 'Errored session',
+      updatedAt: '2026-03-07T00:00:00.000Z',
+      isBound: false,
+      degraded: false,
+    }, {
+      ref: 'errored-non-restorable',
+      kind: 'history',
+      projectSlug: 'demo',
+      provider: 'claude',
+      title: 'Failed start',
       updatedAt: '2026-03-07T00:00:00.000Z',
       isBound: false,
       degraded: false,
@@ -691,10 +700,28 @@ describe('AppDatabase', () => {
       startedAt: '2026-03-07T00:00:00.000Z',
       updatedAt: '2026-03-07T00:01:00.000Z',
     });
+    db.boundSessions.upsert({
+      id: 'session-error-unrestorable',
+      provider: 'claude',
+      projectSlug: 'demo',
+      conversationRef: 'errored-non-restorable',
+      status: 'error',
+      shouldRestore: false,
+      title: 'Failed start',
+      startedAt: '2026-03-07T00:00:00.000Z',
+      updatedAt: '2026-03-07T00:01:00.000Z',
+    });
 
-    const conversation = db.conversationIndex.list()[0];
-    expect(conversation?.isBound).toBe(false);
-    expect(conversation?.boundSessionId).toBeUndefined();
+    const conversations = db.conversationIndex.list();
+    expect(conversations.find((item) => item.ref === 'errored-session')).toMatchObject({
+      isBound: true,
+      boundSessionId: 'session-error',
+    });
+    expect(conversations.find((item) => item.ref === 'errored-non-restorable')).toMatchObject({
+      isBound: false,
+      boundSessionId: undefined,
+    });
+    expect(db.boundSessions.listTreeVisible().map((item) => item.id)).toEqual(['session-error']);
     db.close();
   });
 

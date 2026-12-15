@@ -362,6 +362,8 @@ export class SessionManager {
   private survivorsReattached = false;
   /** Rows whose last survivor lookups found a session host that runs but did not answer in time: when the run began and how many lookups it spans. */
   private readonly survivorBusyRuns = new Map<string, { since: number; attempts: number }>();
+  /** Bounded background retry counts for idle-suspended sessions whose restore errored or stalled. */
+  private readonly idleRestoreErrorRetries = new Map<string, number>();
 
   constructor(
     private readonly db: AppDatabase,
@@ -1520,7 +1522,13 @@ export class SessionManager {
       // Pressure suspensions stay stopped after memory recovers and across
       // backend restarts. Selecting the conversation explicitly restores one.
       if (session.pressureSuspendedAt) continue;
-      if (session.idleSuspendedAt && !session.queuedInputs?.length && !session.modelProfileRequest) continue;
+      const isIdleRestoreError = Boolean(
+        session.idleSuspendedAt && (session.status === 'error' || session.status === 'starting'),
+      );
+      const idleErrorAttempts = this.idleRestoreErrorRetries.get(session.id) ?? 0;
+      if (isIdleRestoreError && idleErrorAttempts >= 3) continue;
+      const retryIdleRestoreError = isIdleRestoreError && idleErrorAttempts < 3;
+      if (session.idleSuspendedAt && !session.queuedInputs?.length && !session.modelProfileRequest && !retryIdleRestoreError) continue;
       if (session.modelProfileRequest) {
         await this.runtimes.run(session.id, 'reconcileModelProfileRequest', () => this.drainModelProfileRequestInternal(session.id));
         const current = this.db.boundSessions.getById(session.id);
@@ -1535,6 +1543,9 @@ export class SessionManager {
       if (pressureActive && !pressureSuspended && this.isPressureSuspendable(session)) {
         pressureSuspended = await this.runtimes.run(session.id, 'pressureSuspendSession', () => this.suspendPressureIdleSession(session));
         if (pressureSuspended) continue;
+      }
+      if (retryIdleRestoreError) {
+        this.idleRestoreErrorRetries.set(session.id, (this.idleRestoreErrorRetries.get(session.id) ?? 0) + 1);
       }
       // A conversation loads on first use, not at boot: only its lost-turn bookkeeping runs here. A failed restore is retried,
       // and so is one a crash cut off half way (the row stays `starting`).
@@ -1636,7 +1647,7 @@ export class SessionManager {
   }
 
   private isIdleSuspendable(session: BoundSession): boolean {
-    if (session.isWorking || session.queuedInputs?.length || session.modelProfileRequest || session.conversationRef.startsWith('pending:')) {
+    if (session.status !== 'bound' || session.isWorking || session.queuedInputs?.length || session.modelProfileRequest || session.conversationRef.startsWith('pending:')) {
       return false;
     }
     const graceUntilMs = this.suspensionGraceUntilMs.get(session.id);
@@ -2715,9 +2726,11 @@ export class SessionManager {
       if (!session.shouldRestore || session.status === 'ended' || session.status === 'releasing') {
         throw new SessionInputRejectedError('This session can no longer be resumed.');
       }
+      this.idleRestoreErrorRetries.delete(sessionId);
       const restored = await this.refreshSessionState(session, { restoreMissing: true, resumeSuspension: true });
-      if (!restored || restored.manualSuspendedAt || restored.pressureSuspendedAt) {
-        throw new SessionInputRejectedError('The provider session could not be resumed.');
+      if (!restored || restored.status === 'error' || restored.manualSuspendedAt || restored.pressureSuspendedAt || restored.idleSuspendedAt) {
+        const reason = this.structured.unavailableReason(sessionId);
+        throw new SessionInputRejectedError(reason ? `The provider session could not be resumed: ${reason}` : 'The provider session could not be resumed.');
       }
       return restored;
     });
@@ -2758,6 +2771,7 @@ export class SessionManager {
     this.runtimes.clearEphemeral(session.id);
     this.structuredMonitors.delete(session.id);
     this.survivorBusyRuns.delete(session.id);
+    this.idleRestoreErrorRetries.delete(session.id);
     let ended: BoundSession = { ...releasing, status: 'ended', updatedAt: nowIso(), isWorking: false, pid: undefined };
     this.db.boundSessions.upsert(ended);
     if (session.manualSuspendedAt) ended = this.db.boundSessions.setManualSuspendedAt(session.id, undefined) ?? ended;
@@ -3295,6 +3309,7 @@ export class SessionManager {
       if (resumed.manualSuspendedAt) resumed = this.db.boundSessions.setManualSuspendedAt(resumed.id, undefined) ?? resumed;
       if (resumed.pressureSuspendedAt) resumed = this.db.boundSessions.setPressureSuspendedAt(resumed.id, undefined) ?? resumed;
       if (resumed.idleSuspendedAt) resumed = this.db.boundSessions.setIdleSuspendedAt(resumed.id, undefined) ?? resumed;
+      this.idleRestoreErrorRetries.delete(resumed.id);
       await this.verifyNativeProcessEpoch(resumed);
       if (initialPrompt) {
         const delivery = await this.structured.deliverAutomatic(resumed, initialPrompt);

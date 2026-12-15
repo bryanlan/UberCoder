@@ -973,7 +973,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
             <div className="truncate text-xs text-slate-400">{project?.displayName ?? 'Agent Console'}</div>
             <div className="truncate text-sm font-medium">{timeline?.conversation.title ?? (routeSelection.inSettings ? 'Settings' : 'Conversations')}</div>
           </div>
-          {timeline?.boundSession && <span className="shrink-0 text-xs text-slate-400">{isBoundSessionSuspended(timeline.boundSession) ? 'Suspended' : timeline.boundSession.runFailure ? 'Needs attention' : timeline.boundSession.isWorking ? 'Working' : 'Ready'}</span>}
+          {timeline?.boundSession && <span className="shrink-0 text-xs text-slate-400">{timeline.boundSession.status === 'error' ? 'Restore failed' : isBoundSessionSuspended(timeline.boundSession) ? 'Suspended' : timeline.boundSession.runFailure ? 'Needs attention' : timeline.boundSession.isWorking ? 'Working' : 'Ready'}</span>}
           <button type="button" aria-label="More options" aria-expanded={mobileMoreOpen} onClick={() => { dismissMobileInput(); setMobileMoreOpen(value => !value); }} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-300"><MoreHorizontal className="h-5 w-5" /></button>
           {mobileMoreOpen && <>
             <button type="button" aria-label="Close more options" onClick={() => setMobileMoreOpen(false)} className="fixed inset-0 z-20 cursor-default" />
@@ -1169,8 +1169,8 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
         </main>
         {isMobile && <nav aria-label="Conversation actions" className="flex shrink-0 border-t border-slate-800 bg-slate-950 px-2 pb-[env(safe-area-inset-bottom)]" data-testid="mobile-actions">
           <button type="button" onClick={openMobileChats} className="mobile-action"><Menu className="h-5 w-5" />Chats</button>
-          <button type="button" disabled={!timeline?.boundSession || isBoundSessionSuspended(timeline.boundSession)} aria-expanded={mobileInputPanel === 'reply'} onClick={() => toggleMobileInput('reply')} className="mobile-action"><MessageSquare className="h-5 w-5" />Reply</button>
-          <button type="button" disabled={!timeline?.boundSession || isBoundSessionSuspended(timeline.boundSession)} aria-expanded={mobileInputPanel === 'controls'} onClick={() => toggleMobileInput('controls')} className="mobile-action"><SlidersHorizontal className="h-5 w-5" />Controls</button>
+          <button type="button" disabled={!timeline?.boundSession || isBoundSessionSuspended(timeline.boundSession) || timeline.boundSession.status === 'error'} aria-expanded={mobileInputPanel === 'reply'} onClick={() => toggleMobileInput('reply')} className="mobile-action"><MessageSquare className="h-5 w-5" />Reply</button>
+          <button type="button" disabled={!timeline?.boundSession || isBoundSessionSuspended(timeline.boundSession) || timeline.boundSession.status === 'error'} aria-expanded={mobileInputPanel === 'controls'} onClick={() => toggleMobileInput('controls')} className="mobile-action"><SlidersHorizontal className="h-5 w-5" />Controls</button>
         </nav>}
       </div>
       {workersOpen && <WorkerPanel onClose={() => setWorkersOpen(false)} />}

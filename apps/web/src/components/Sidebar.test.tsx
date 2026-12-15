@@ -360,6 +360,71 @@ it('shows agent-launched chats without an Agent controlled filter', async () => 
   expect(screen.queryByRole('button', { name: 'Agent controlled' })).not.toBeInTheDocument();
 });
 
+it('shows a Restore failed badge for an errored restorable bound session in Work Mode', () => {
+  const tree: TreeResponse = {
+    structuredProviders: ['antigravity'],
+    projects: [{
+      slug: 'waltium',
+      directoryName: 'waltium',
+      displayName: 'waltium',
+      path: '/tmp/waltium',
+      tags: [],
+      allowedLocalhostPorts: [],
+      providers: {
+        codex: { id: 'codex', label: 'Codex', conversations: [] },
+        claude: { id: 'claude', label: 'Claude', conversations: [] },
+        grok: { id: 'grok', label: 'Grok', conversations: [] },
+        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+        antigravity: {
+          id: 'antigravity',
+          label: 'Antigravity',
+          conversations: [{
+            ref: 'serena-chat',
+            kind: 'history',
+            projectSlug: 'waltium',
+            provider: 'antigravity',
+            title: 'Prepare for Serena meeting',
+            updatedAt: '2026-12-09T17:54:00.000Z',
+            isBound: true,
+            boundSessionId: 'session-err',
+            degraded: false,
+          }],
+        },
+      },
+    }],
+    boundSessions: [{
+      id: 'session-err',
+      provider: 'antigravity',
+      projectSlug: 'waltium',
+      conversationRef: 'serena-chat',
+      status: 'error',
+      shouldRestore: true,
+      title: 'Prepare for Serena meeting',
+      startedAt: '2026-12-07T14:55:00.000Z',
+      updatedAt: '2026-12-09T19:00:43.000Z',
+      idleSuspendedAt: '2026-12-09T18:54:12.000Z',
+      isWorking: false,
+    }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Sidebar
+          tree={tree} open workMode activeOnly onToggleActiveOnly={() => {}} recentActivitySortEnabled={false} manualProjectOrder={[]}
+          onClose={() => {}} onToggleWorkMode={() => {}} onNewConversation={() => {}} onStartConversation={async () => true}
+          onToggleRecentActivity={async () => {}} onReorderProjects={async () => {}}
+          onRenameProject={async () => true} onRebindConversation={async () => true}
+          onRenameConversation={async () => true} updatingUiPreferences={false}
+          onCloseConversation={async () => true} onRefresh={() => {}} refreshing={false}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('link', { name: /Prepare for Serena meeting/ })).toBeInTheDocument();
+  expect(screen.getByText('Restore failed')).toBeInTheDocument();
+});
+
 describe('Start (provider-neutral new chat)', () => {
   const startLabel = 'Start a chat (agent picked for you)';
 

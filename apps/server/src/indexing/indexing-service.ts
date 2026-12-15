@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ProjectSummary, ProviderId, TreeResponse } from '@agent-console/shared';
 import { PROVIDERS } from '@agent-console/shared';
@@ -10,8 +11,19 @@ import { nowIso } from '../lib/time.js';
 import { ProjectService, type ActiveProject } from '../projects/project-service.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { CodexProvider } from '../providers/codex-provider.js';
+import { AntigravityProvider } from '../providers/antigravity-provider.js';
+import {
+  ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME,
+  ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME,
+  antigravityBrainRoot,
+  antigravityMetadataPath,
+  antigravityTranscriptPath,
+  readAntigravityMetadataMap,
+  resolveAntigravityTranscriptPath,
+  type AntigravityConversationMeta,
+} from '../providers/antigravity-store.js';
+import { conversationBelongsToProject } from '../providers/transcripts/base.js';
 import { getClaudeProjectTranscriptRoots } from '../providers/claude-provider.js';
-import { antigravityBrainRoot } from '../providers/antigravity-store.js';
 import { TranscriptDirectoryWatcher } from './transcript-directory-watcher.js';
 import type { ConversationSummary } from '@agent-console/shared';
 import { RealtimeEventBus } from '../realtime/event-bus.js';
@@ -33,9 +45,21 @@ const CODEX_CHANGED_FILE_MIN_INTERVAL_MS = 10 * 60_000;
 // Before its first message a chat's title is a placeholder, so it is re-indexed sooner. An
 // agent-launched chat opens with a launch prompt, not a person's message, and stays on this interval.
 const CODEX_UNTITLED_FILE_MIN_INTERVAL_MS = 2 * 60_000;
+const ANTIGRAVITY_NEW_FILE_INDEX_DELAY_MS = 2_000;
+const ANTIGRAVITY_CHANGED_FILE_INDEX_DELAY_MS = 20_000;
+const ANTIGRAVITY_CHANGED_FILE_MIN_INTERVAL_MS = 2 * 60_000;
+const ANTIGRAVITY_UNTITLED_FILE_MIN_INTERVAL_MS = 30_000;
+const ANTIGRAVITY_METADATA_REFRESH_DELAY_MS = 2_000;
 
 type SearchUpdate = { chunks: ConversationSearchIndexChunk[]; state: ConversationSearchStateRow };
 type CodexProjectGroup = { sessionsRoot: string; settings: MergedProviderSettings; projects: ActiveProject[] };
+type AntigravityProjectGroup = {
+  discoveryRoot: string;
+  brainRoot: string;
+  metadataPath: string;
+  settings: MergedProviderSettings;
+  projects: ActiveProject[];
+};
 
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const pauseBetweenWrites = () => new Promise<void>((resolve) => setTimeout(resolve, SEARCH_INDEX_WRITE_PAUSE_MS));
@@ -140,6 +164,26 @@ export function getCodexTranscriptIndexDelay(eventName: string, changedPath: str
   return undefined;
 }
 
+/** How long to wait before indexing one Antigravity transcript or metadata file after a file event. */
+export function getAntigravityTranscriptIndexDelay(eventName: string, changedPath: string): number | undefined {
+  if (eventName !== 'add' && eventName !== 'change') return undefined;
+  const base = path.basename(changedPath);
+  if (base === 'conversation_metadata.json') return ANTIGRAVITY_METADATA_REFRESH_DELAY_MS;
+  if (base !== ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME && base !== ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME) return undefined;
+  return eventName === 'add' ? ANTIGRAVITY_NEW_FILE_INDEX_DELAY_MS : ANTIGRAVITY_CHANGED_FILE_INDEX_DELAY_MS;
+}
+
+function antigravitySessionIdFromTranscriptPath(brainRoot: string, filePath: string): string | undefined {
+  const relativePath = path.relative(brainRoot, filePath);
+  if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) return undefined;
+  const parts = relativePath.split(path.sep);
+  if (parts.length !== 4) return undefined;
+  const [sessionId, sysDir, logsDir, fileName] = parts;
+  if (!sessionId || sessionId.startsWith('.') || sysDir !== '.system_generated' || logsDir !== 'logs') return undefined;
+  if (fileName !== ANTIGRAVITY_FULL_TRANSCRIPT_FILENAME && fileName !== ANTIGRAVITY_COMPACT_TRANSCRIPT_FILENAME) return undefined;
+  return sessionId;
+}
+
 export class IndexingService {
   private watchers: TranscriptDirectoryWatcher[] = [];
   private refreshTimer?: NodeJS.Timeout;
@@ -148,8 +192,12 @@ export class IndexingService {
   private readonly codexFileTimers = new Map<string, NodeJS.Timeout>();
   /** When each Codex transcript was last indexed, and the shortest wait before its next growth index. */
   private readonly codexFileIndexedAt = new Map<string, { at: number; minIntervalMs: number }>();
+  private readonly antigravityFileTimers = new Map<string, NodeJS.Timeout>();
+  private readonly antigravityFileIndexedAt = new Map<string, { at: number; minIntervalMs: number }>();
+  private readonly antigravityMetadataTimers = new Map<string, NodeJS.Timeout>();
   private stopped = false;
   private codexGroupsCache?: { projects: ActiveProject[]; groups: CodexProjectGroup[] };
+  private antigravityGroupsCache?: { projects: ActiveProject[]; groups: AntigravityProjectGroup[] };
   private projectCache: Awaited<ReturnType<ProjectService['listActiveProjects']>> = [];
   private watchConfigSignature?: string;
   private refreshPromise?: Promise<void>;
@@ -175,6 +223,14 @@ export class IndexingService {
       clearTimeout(timer);
     }
     this.codexFileTimers.clear();
+    for (const timer of this.antigravityFileTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.antigravityFileTimers.clear();
+    for (const timer of this.antigravityMetadataTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.antigravityMetadataTimers.clear();
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     this.refreshDueAt = undefined;
@@ -510,6 +566,24 @@ export class IndexingService {
       return;
     }
 
+    const antigravityIndexDelayMs = getAntigravityTranscriptIndexDelay(eventName, changedPath);
+    if (antigravityIndexDelayMs !== undefined) {
+      const antigravityTarget = this.antigravityTargetForPath(changedPath);
+      if (antigravityTarget?.kind === 'transcript') {
+        this.scheduleAntigravityFileIndex(
+          antigravityTarget.group.discoveryRoot,
+          antigravityTarget.sessionId,
+          eventName === 'change',
+          antigravityIndexDelayMs,
+        );
+        return;
+      }
+      if (antigravityTarget?.kind === 'metadata') {
+        this.scheduleAntigravityMetadataSync(antigravityTarget.group.discoveryRoot, antigravityIndexDelayMs);
+        return;
+      }
+    }
+
     const providerRootRefreshDelayMs = getProviderTranscriptRefreshDelay('codex', eventName, changedPath);
     if (providerRootRefreshDelayMs !== undefined) {
       this.scheduleRefresh(providerRootRefreshDelayMs);
@@ -803,6 +877,259 @@ export class IndexingService {
       const relativePath = path.relative(group.sessionsRoot, filePath);
       return relativePath && !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
     });
+  }
+
+  /**
+   * Indexes Antigravity transcripts that are new, changed, or have updated metadata, one session at a time.
+   * Runs off the startup path and when `conversation_metadata.json` changes.
+   */
+  async catchUpAntigravityHistory(discoveryRootFilter?: string): Promise<void> {
+    const projects = await this.projectService.listActiveProjects();
+    this.projectCache = projects;
+    const touched = new Set<string>();
+    const normalizedFilter = discoveryRootFilter ? path.resolve(discoveryRootFilter) : undefined;
+    for (const group of this.antigravityProjectGroups(projects)) {
+      if (normalizedFilter && path.resolve(group.discoveryRoot) !== normalizedFilter) continue;
+      if (this.stopped || !(await pathExists(group.brainRoot))) continue;
+      const metadataMap = readAntigravityMetadataMap(group.discoveryRoot);
+      const indexedStatesByProject = new Map<string, Map<string, ConversationSearchStateRow>>();
+      for (const project of group.projects) {
+        indexedStatesByProject.set(project.slug, this.db.searchIndex.getConversationStates(project.slug, 'antigravity'));
+      }
+      let entries;
+      try {
+        entries = await fs.readdir(group.brainRoot, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (this.stopped) return;
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        const sessionId = entry.name;
+        const meta = metadataMap.get(sessionId);
+        if (meta?.isInternal) continue;
+        const ownerSlugs = this.antigravityOwnerProjectSlugs(group, sessionId, meta);
+        if (ownerSlugs.size === 0) continue;
+        const effectivePath = resolveAntigravityTranscriptPath(antigravityTranscriptPath(group.discoveryRoot, sessionId));
+        const stat = await statFileSafe(effectivePath);
+        if (!stat) continue;
+        let allUpToDate = true;
+        for (const projectSlug of ownerSlugs) {
+          const state = indexedStatesByProject.get(projectSlug)?.get(sessionId);
+          const storedTitle = this.db.conversationIndex.getStoredTitle(projectSlug, 'antigravity', sessionId);
+          const stateMatches = Boolean(
+            state
+            && state.transcriptPath === effectivePath
+            && state.size === stat.size
+            && state.mtimeMs === stat.mtimeMs,
+          );
+          const titleMatches = storedTitle !== undefined && (!meta?.title || storedTitle === meta.title);
+          if (!stateMatches || !titleMatches) {
+            allUpToDate = false;
+            break;
+          }
+        }
+        if (allUpToDate) continue;
+        let projectSlugs: string[] = [];
+        await this.enqueueRefresh(async () => {
+          // Re-read metadata inside the serialized refresh queue so an older scan cannot overwrite a newer rename.
+          projectSlugs = await this.indexAntigravitySession(group.discoveryRoot, sessionId);
+        });
+        for (const projectSlug of projectSlugs) touched.add(projectSlug);
+        if (projectSlugs.length > 0) await pauseBetweenWrites();
+        else await yieldToEventLoop();
+      }
+    }
+    if (!this.stopped) this.emitProviderIndexUpdates('antigravity', [...touched]);
+  }
+
+  private scheduleAntigravityFileIndex(discoveryRoot: string, sessionId: string, isGrowth: boolean, delayMs: number): void {
+    const key = `${path.resolve(discoveryRoot)}\0${sessionId}`;
+    const scheduled = this.antigravityFileTimers.get(key);
+    if (isGrowth) {
+      if (scheduled) return;
+      const lastIndexed = this.antigravityFileIndexedAt.get(key);
+      if (lastIndexed) {
+        delayMs = Math.max(delayMs, lastIndexed.at + lastIndexed.minIntervalMs - Date.now());
+      }
+    }
+    clearTimeout(scheduled);
+    this.antigravityFileTimers.set(key, setTimeout(() => {
+      this.antigravityFileTimers.delete(key);
+      let projectSlugs: string[] = [];
+      void this.enqueueRefresh(async () => {
+        projectSlugs = await this.indexAntigravitySession(discoveryRoot, sessionId);
+      })
+        .then(() => this.emitProviderIndexUpdates('antigravity', projectSlugs))
+        .catch(() => {
+          // Provider file notifications are advisory; the next write or a manual refresh can retry.
+        });
+    }, Math.max(0, delayMs)));
+  }
+
+  private scheduleAntigravityMetadataSync(discoveryRoot: string, delayMs: number): void {
+    const key = path.resolve(discoveryRoot);
+    const existing = this.antigravityMetadataTimers.get(key);
+    if (existing) clearTimeout(existing);
+    this.antigravityMetadataTimers.set(key, setTimeout(() => {
+      this.antigravityMetadataTimers.delete(key);
+      void this.catchUpAntigravityHistory(discoveryRoot).catch(() => {
+        // Metadata notifications are advisory; the next change or manual refresh can retry.
+      });
+    }, Math.max(0, delayMs)));
+  }
+
+  /** Adds or updates one Antigravity session's index and search rows in each project it belongs to; returns those projects. */
+  private async indexAntigravitySession(
+    discoveryRoot: string,
+    sessionId: string,
+    metadataMapOverride?: Map<string, AntigravityConversationMeta>,
+  ): Promise<string[]> {
+    const provider = this.providerRegistry.get('antigravity');
+    const group = this.antigravityProjectGroupForRoot(discoveryRoot);
+    if (this.stopped || !group || !(provider instanceof AntigravityProvider)) return [];
+    const metadataMap = metadataMapOverride ?? readAntigravityMetadataMap(group.discoveryRoot);
+    const meta = metadataMap.get(sessionId);
+    if (meta?.isInternal) return [];
+    const ownerProjectSlugs = this.antigravityOwnerProjectSlugs(group, sessionId, meta);
+    if (ownerProjectSlugs.size === 0) return [];
+    const summaries = await provider.summarizeSessionForProjects(sessionId, group.projects, group.settings, {
+      ownerProjectSlugs,
+      metadataMap,
+    });
+    const hasTitleSource = Boolean(meta?.title)
+      || summaries.some((summary) => typeof summary.rawMetadata?.firstUserTextHash === 'string');
+    const key = `${path.resolve(group.discoveryRoot)}\0${sessionId}`;
+    this.antigravityFileIndexedAt.set(key, {
+      at: Date.now(),
+      minIntervalMs: hasTitleSource ? ANTIGRAVITY_CHANGED_FILE_MIN_INTERVAL_MS : ANTIGRAVITY_UNTITLED_FILE_MIN_INTERVAL_MS,
+    });
+    const touched: string[] = [];
+    for (const summary of summaries) {
+      const project = group.projects.find((candidate) => candidate.slug === summary.projectSlug);
+      if (!project || this.stopped) continue;
+      const storedTitle = this.db.conversationIndex.getStoredTitle(project.slug, 'antigravity', summary.ref);
+      const item = storedTitle !== undefined && !hasTitleSource
+        ? { ...summary, title: storedTitle }
+        : summary;
+      if (!isConversationVisibleInDiscovery(item)) continue;
+      this.db.conversationIndex.upsert(item);
+      touched.push(project.slug);
+
+      const indexed = this.db.conversationIndex.get(project.slug, 'antigravity', item.ref);
+      if (!indexed) continue;
+      const update = await this.buildSearchUpdate(
+        project,
+        provider,
+        group.settings,
+        indexed,
+        this.db.searchIndex.getConversationState(project.slug, 'antigravity', indexed.ref),
+        this.db.meta.get(searchParserVersionKey(project.slug, 'antigravity')) === String(TRANSCRIPT_PARSER_VERSION),
+      );
+      if (update === 'unchanged' || this.stopped) {
+        if (!this.stopped && storedTitle !== indexed.title) {
+          this.db.searchIndex.updateTitle(project.slug, 'antigravity', indexed.ref, indexed.title);
+        }
+        continue;
+      }
+      const started = performance.now();
+      if (update === 'failed') {
+        this.db.searchIndex.deleteConversation(project.slug, 'antigravity', indexed.ref);
+        this.observeSearchStep?.({ kind: 'index', operation: 'delete', project: project.slug,
+          provider: 'antigravity', ref: indexed.ref, durationMs: performance.now() - started });
+        continue;
+      }
+      this.db.searchIndex.replaceConversation(project.slug, 'antigravity', indexed.ref, update.chunks, update.state);
+      this.observeSearchStep?.({ kind: 'index', operation: 'replace', project: project.slug,
+        provider: 'antigravity', ref: indexed.ref, rows: update.chunks.length, durationMs: performance.now() - started });
+    }
+    return touched;
+  }
+
+  private emitProviderIndexUpdates(provider: ProviderId, projectSlugs: string[]): void {
+    if (projectSlugs.length === 0) return;
+    const timestamp = nowIso();
+    this.db.meta.set('lastIndexedAt', timestamp);
+    for (const projectSlug of new Set(projectSlugs)) {
+      this.eventBus.emit({ type: 'conversation.index-updated', projectSlug, provider, timestamp });
+    }
+  }
+
+  private antigravityProjectGroups(projects: ActiveProject[]): AntigravityProjectGroup[] {
+    const groups = new Map<string, AntigravityProjectGroup>();
+    for (const project of projects) {
+      const settings = this.projectService.getMergedProviderSettings(project, 'antigravity');
+      if (!settings.enabled) continue;
+      const discoveryRoot = settings.discoveryRoot;
+      const existing = groups.get(discoveryRoot);
+      if (existing) existing.projects.push(project);
+      else groups.set(discoveryRoot, {
+        discoveryRoot,
+        brainRoot: antigravityBrainRoot(discoveryRoot),
+        metadataPath: antigravityMetadataPath(discoveryRoot),
+        settings,
+        projects: [project],
+      });
+    }
+    return [...groups.values()];
+  }
+
+  private cachedAntigravityGroups(): AntigravityProjectGroup[] {
+    if (this.antigravityGroupsCache?.projects !== this.projectCache) {
+      this.antigravityGroupsCache = {
+        projects: this.projectCache,
+        groups: this.antigravityProjectGroups(this.projectCache),
+      };
+    }
+    return this.antigravityGroupsCache.groups;
+  }
+
+  private antigravityProjectGroupForRoot(discoveryRoot: string): AntigravityProjectGroup | undefined {
+    const resolved = path.resolve(discoveryRoot);
+    return this.cachedAntigravityGroups().find((group) => path.resolve(group.discoveryRoot) === resolved);
+  }
+
+  private antigravityTargetForPath(changedPath: string):
+    | { kind: 'transcript'; group: AntigravityProjectGroup; sessionId: string }
+    | { kind: 'metadata'; group: AntigravityProjectGroup }
+    | undefined {
+    const resolvedChanged = path.resolve(changedPath);
+    for (const group of this.cachedAntigravityGroups()) {
+      if (resolvedChanged === path.resolve(group.metadataPath)) {
+        return { kind: 'metadata', group };
+      }
+      const sessionId = antigravitySessionIdFromTranscriptPath(group.brainRoot, changedPath);
+      if (sessionId) {
+        return { kind: 'transcript', group, sessionId };
+      }
+    }
+    return undefined;
+  }
+
+  private antigravityOwnerProjectSlugs(
+    group: AntigravityProjectGroup,
+    sessionId: string,
+    meta: AntigravityConversationMeta | undefined,
+  ): Set<string> {
+    const allowed = new Set(group.projects.map((project) => project.slug));
+    const owners = new Set<string>();
+    if (meta?.workspacePaths.length) {
+      const metaPaths = new Set(meta.workspacePaths);
+      for (const project of group.projects) {
+        if (conversationBelongsToProject(project.matchPaths, metaPaths)) {
+          owners.add(project.slug);
+        }
+      }
+    }
+    for (const slug of this.db.boundSessions.listProjectSlugsForConversation('antigravity', sessionId)) {
+      if (allowed.has(slug)) owners.add(slug);
+    }
+    if (owners.size === 0) {
+      for (const slug of this.db.conversationIndex.listProjectSlugsForConversation('antigravity', sessionId)) {
+        if (allowed.has(slug)) owners.add(slug);
+      }
+    }
+    return owners;
   }
 
   private async backfillMissingSearchIndexRows(projectsOverride?: ActiveProject[]): Promise<void> {

@@ -53,6 +53,7 @@ export { ANTIGRAVITY_CAPABILITIES };
 export interface AntigravityTimings {
   initializeTimeoutMs: number;
   requestTimeoutMs: number;
+  loadSessionTimeoutMs: number;
   interruptGraceMs: number;
   closeGraceMs: number;
   termGraceMs: number;
@@ -61,6 +62,7 @@ export interface AntigravityTimings {
 export const DEFAULT_ANTIGRAVITY_TIMINGS: AntigravityTimings = {
   initializeTimeoutMs: 30_000,
   requestTimeoutMs: 30_000,
+  loadSessionTimeoutMs: 120_000,
   interruptGraceMs: INTERRUPT_GRACE_MS,
   closeGraceMs: 5_000,
   termGraceMs: 5_000,

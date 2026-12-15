@@ -421,4 +421,39 @@ describe('agent-controlled chats', () => {
     const work = deriveSidebarProjects(options);
     expect(work[0]?.combinedConversations.map(item => item.conversation.ref)).toEqual(['helper']);
   });
+
+  it('keeps an errored restorable session visible in Work Mode even with Active Only, Recent Activity, or missing lastResponseAt', () => {
+    const erroredTree: TreeResponse = {
+      structuredProviders: [],
+      projects: [project({
+        slug: 'alpha',
+        displayName: 'Alpha',
+        codex: [
+          { ...conversation({ ref: 'errored-idle', provider: 'codex', projectSlug: 'alpha', updatedAt: '2026-07-01T09:00:00.000Z', isBound: true }), boundSessionId: 'session-err' },
+        ],
+      })],
+      boundSessions: [{
+        ...boundSession({ projectSlug: 'alpha', provider: 'codex', conversationRef: 'errored-idle' }),
+        id: 'session-err',
+        status: 'error',
+        shouldRestore: true,
+        lastResponseAt: undefined,
+        idleSuspendedAt: '2026-07-01T10:00:00.000Z',
+      }],
+    };
+    for (const flags of [
+      { activeOnly: false, recentActivity: false },
+      { activeOnly: true, recentActivity: false },
+      { activeOnly: false, recentActivity: true },
+    ]) {
+      const derived = deriveSidebarProjects({
+        tree: erroredTree,
+        workMode: true,
+        recentActivitySortEnabled: false,
+        manualProjectOrder: [],
+        ...flags,
+      });
+      expect(derived[0]?.combinedConversations.map((item) => [item.conversation.ref, item.sessionStatus])).toEqual([['errored-idle', 'error']]);
+    }
+  });
 });

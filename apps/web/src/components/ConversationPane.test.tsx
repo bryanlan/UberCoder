@@ -204,6 +204,7 @@ function renderPane(input: {
   onSetModelProfile?: (sessionId: string, profile: ModelProfileKey) => Promise<boolean>;
   onCancelModelProfileRequest?: (sessionId: string, requestId: string) => Promise<boolean>;
   onSuspend?: (sessionId: string) => Promise<void>;
+  onRetryResume?: () => Promise<void>;
   sessionOverrides?: Partial<BoundSession>;
 } = {}) {
   const onSendKeystrokes = input.onSendKeystrokes ?? vi.fn().mockResolvedValue({ session: boundSession() });
@@ -223,7 +224,7 @@ function renderPane(input: {
           sessionOverrides: input.sessionOverrides,
         })}
         liveMode
-        onRetryResume={vi.fn()}
+        onRetryResume={input.onRetryResume ?? vi.fn()}
         loading={false}
         workMode={false}
         mobileInputPanel={input.mobileInputPanel}
@@ -1194,5 +1195,19 @@ describe('ConversationPane agent question card', () => {
     expect(screen.queryByRole('region', { name: 'Agent question' })).not.toBeInTheDocument();
     renderPane({ sessionOverrides: { pendingRequests: [ask({ kind: 'permission', questions: [] })] } });
     expect(screen.queryByRole('region', { name: 'Agent question' })).not.toBeInTheDocument();
+  });
+
+  it('shows a Restore failed banner with Retry for an errored restorable session even when not suspended', () => {
+    const onRetryResume = vi.fn().mockResolvedValue(undefined);
+    renderPane({
+      sessionOverrides: { status: 'error', shouldRestore: true },
+      onRetryResume,
+    });
+    expect(screen.getByText('Session failed to restore.')).toBeInTheDocument();
+    expect(screen.getByText('Retry restoring this session to send messages.')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Suspend' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetryResume).toHaveBeenCalledTimes(1);
   });
 });

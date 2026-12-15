@@ -4,8 +4,7 @@ import type { AgentLaunchMark } from '../../lib/agent-controlled.js';
 import { boolAsInt, numberOrUndefined, optionalString, type SqliteRow } from '../utils.js';
 import { InputQueue } from '../../sessions/input-queue.js';
 import { parsePendingRequests, structuredRequestsKey } from '../../sessions/structured/pending-requests.js';
-
-const treeVisibleBoundSessionSql = (alias: string) => `${alias}.should_restore = 1 and ${alias}.status in ('starting', 'bound', 'releasing')`;
+import { treeVisibleBoundSessionSql } from '../../lib/bound-session-state.js';
 
 function nextUpdatedAt(current: string, candidate: string): string {
   const currentMs = Date.parse(current);
@@ -427,6 +426,14 @@ export class BoundSessionsRepo {
       order by bs.started_at desc, bs.rowid desc limit 1
     `).get(projectSlug, provider, conversationRef) as { value: string } | undefined;
     return row?.value;
+  }
+
+  listProjectSlugsForConversation(provider: string, conversationRef: string): string[] {
+    const rows = this.sqlite.prepare(`
+      select distinct project_slug from bound_sessions
+      where provider = ? and (conversation_ref = ? or resume_conversation_ref = ?)
+    `).all(provider, conversationRef, conversationRef) as Array<{ project_slug: string }>;
+    return rows.map((row) => String(row.project_slug));
   }
 
   delete(id: string): void {

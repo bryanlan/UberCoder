@@ -524,7 +524,7 @@ export class AntigravityInstance implements TransportInstance {
 
     const endReplay = session.beginReplay();
     try {
-      const loaded = await client.request(ACP_METHODS.loadSession, { sessionId, cwd: options.cwd, mcpServers }, { timeoutMs: this.timings.requestTimeoutMs });
+      const loaded = await client.request(ACP_METHODS.loadSession, { sessionId, cwd: options.cwd, mcpServers }, { timeoutMs: this.timings.loadSessionTimeoutMs });
       const settings = readAntigravitySettings(loaded);
       session.noteSettings(settings);
       reveal(session);

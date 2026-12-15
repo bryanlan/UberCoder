@@ -9,6 +9,7 @@ export interface SidebarConversation {
   conversation: ConversationItem;
   activityTimestamp: string;
   lastResponseAt?: string;
+  sessionStatus?: BoundSessionItem['status'];
   isWorking: boolean;
   manualSuspendedAt?: string;
   pressureSuspendedAt?: string;
@@ -64,6 +65,7 @@ export function deriveSidebarProjects({
             conversation,
             activityTimestamp,
             lastResponseAt: session?.lastResponseAt,
+            sessionStatus: session?.status,
             isWorking: session?.isWorking === true,
             manualSuspendedAt: session?.manualSuspendedAt,
             pressureSuspendedAt: session?.pressureSuspendedAt,
@@ -75,6 +77,7 @@ export function deriveSidebarProjects({
         }));
       const combinedConversations = listedConversations.filter((item) => {
         if (!workMode) return true;
+        if (item.conversation.isBound && item.sessionStatus === 'error') return true;
         const color = getConversationStatusColor(item.conversation.isBound, item.lastResponseAt, item.isWorking, nowMs, item.runFailure);
         if (color === 'unbound' || color === 'gray') return false;
         if (color === 'red') return true;

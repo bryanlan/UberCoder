@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ANTIGRAVITY_RATE_LIMIT_NOTICE,
+  DEFAULT_ANTIGRAVITY_TIMINGS,
   antigravityTurnKey,
   buildAntigravityEnv,
   createAntigravityPlugin,
@@ -275,5 +276,10 @@ describe('Antigravity ACP transport plugin', () => {
     expect(adoptedEvents.filter(e => e.type === 'turn.terminal')).toHaveLength(1);
     expect(adoptedEvents.some(e => e.type === 'item.completed' && e.kind === 'assistant' && e.assistantText?.includes('steered after restart'))).toBe(true);
     expect(meta.get(antigravityTurnKey('conv-adopt-steer'))).toBeUndefined();
+  });
+
+  it('gives session/load its own longer default timeout headroom than ordinary requests', () => {
+    expect(DEFAULT_ANTIGRAVITY_TIMINGS.requestTimeoutMs).toBe(30_000);
+    expect(DEFAULT_ANTIGRAVITY_TIMINGS.loadSessionTimeoutMs).toBe(120_000);
   });
 });

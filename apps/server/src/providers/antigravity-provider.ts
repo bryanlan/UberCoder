@@ -91,6 +91,7 @@ export class AntigravityProvider implements ProviderAdapter {
       if (!belongs) return undefined;
       return {
         ...parsed.summary,
+        ...(meta?.title ? { title: meta.title } : {}),
         projectSlug: project.slug,
         degraded: parsed.summary.degraded || parsed.projectPaths.size === 0,
       };
@@ -105,6 +106,56 @@ export class AntigravityProvider implements ProviderAdapter {
       ? error.reason
       : 'The Antigravity conversation transcript could not be read.';
     this.log?.warn({ sessionId, reason }, 'skipped an Antigravity conversation whose store could not be read');
+  }
+
+  async summarizeSessionForProjects(
+    sessionId: string,
+    projects: ActiveProject[],
+    settings: MergedProviderSettings,
+    options?: {
+      ownerProjectSlugs?: ReadonlySet<string>;
+      metadataMap?: Map<string, AntigravityConversationMeta>;
+    },
+  ): Promise<ConversationSummary[]> {
+    if (projects.length === 0) return [];
+    const filePath = await this.sessionFileFor(settings, sessionId);
+    if (!filePath) return [];
+    const meta = (options?.metadataMap ?? readAntigravityMetadataMap(settings.discoveryRoot)).get(sessionId);
+    if (meta?.isInternal) return [];
+    const matchedProjects: ActiveProject[] = [];
+    const seen = new Set<string>();
+    const metaPaths = meta?.workspacePaths.length ? new Set(meta.workspacePaths) : undefined;
+    for (const project of projects) {
+      const matchedByWorkspace = metaPaths ? conversationBelongsToProject(project.matchPaths, metaPaths) : false;
+      const matchedByOwner = options?.ownerProjectSlugs?.has(project.slug) ?? false;
+      if ((matchedByWorkspace || matchedByOwner) && !seen.has(project.slug)) {
+        seen.add(project.slug);
+        matchedProjects.push(project);
+      }
+    }
+    if (matchedProjects.length === 0) return [];
+    const fingerprint = await statFileSafe(filePath);
+    if (!fingerprint) return [];
+    try {
+      const parsed = await loadCachedTranscriptParse({
+        cache: this.parseCache,
+        filePath,
+        fingerprint,
+        parse: () => parseAntigravityConversationFile(
+          { filePath, provider: this.id, projectSlug: matchedProjects[0]!.slug, conversationRef: sessionId },
+          meta,
+        ),
+      });
+      return matchedProjects.map((project) => ({
+        ...parsed.summary,
+        ...(meta?.title ? { title: meta.title } : {}),
+        projectSlug: project.slug,
+        degraded: parsed.summary.degraded,
+      }));
+    } catch (error) {
+      this.warnSkipped(sessionId, error);
+      return [];
+    }
   }
 
   async listConversations(project: ActiveProject, settings: MergedProviderSettings): Promise<ConversationSummary[]> {

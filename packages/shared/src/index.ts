@@ -447,6 +447,23 @@ export function isBoundSessionSuspended(session: BoundSession | undefined): bool
   return Boolean(session?.manualSuspendedAt || session?.pressureSuspendedAt || session?.idleSuspendedAt);
 }
 
+export function isBoundSessionRestoreError(session: Pick<BoundSession, 'status' | 'shouldRestore' | 'conversationRef'> | undefined): boolean {
+  return Boolean(
+    session
+    && session.status === 'error'
+    && session.shouldRestore === true
+    && !session.conversationRef.startsWith('pending:'),
+  );
+}
+
+export function isTreeVisibleBoundSession(
+  session: Pick<BoundSession, 'status' | 'shouldRestore' | 'conversationRef'>,
+): boolean {
+  if (session.shouldRestore !== true) return false;
+  if (session.status === 'starting' || session.status === 'bound' || session.status === 'releasing') return true;
+  return session.status === 'error' && !session.conversationRef.startsWith('pending:');
+}
+
 export interface SessionInputRequest {
   text: string;
 }

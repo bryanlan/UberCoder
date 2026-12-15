@@ -1161,16 +1161,33 @@ export function ConversationPane({
 
   const proxyLinks = project?.allowedLocalhostPorts ?? [];
   const sessionSuspended = isBoundSessionSuspended(boundSession);
+  const sessionRestoreError = boundSession?.status === 'error';
+  const sessionNeedsResume = sessionSuspended || sessionRestoreError;
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {boundSession?.queuedInputs?.length ? <QueuedInputNotice sessionId={boundSession.id} inputs={boundSession.queuedInputs} csrfToken={csrfToken} compact={isMobile} /> : null}
-      {boundSession?.runFailure && !sessionSuspended && <RunFailureNotice failure={boundSession.runFailure}
+      {boundSession?.runFailure && !sessionNeedsResume && <RunFailureNotice failure={boundSession.runFailure}
         onStop={() => { void onSendKeystrokes(boundSession.id, { keys: ['Escape'] }); }} />}
-      {sessionSuspended && (
-        <div className="border-b border-slate-700 bg-slate-800/70 px-4 py-2 text-sm text-slate-200">
-          {resumeError ? `Unable to resume: ${resumeError}` : resuming ? 'Resuming suspended session…' : boundSession?.pressureSuspendedAt ? 'Session suspended to free memory.' : boundSession?.idleSuspendedAt ? 'Session asleep after extended idle.' : 'Session suspended.'}
-          {!resuming && <button type="button" onClick={() => { void onRetryResume(); }} className="ml-3 text-sky-300 hover:text-sky-200">{resumeError ? 'Retry' : 'Resume'}</button>}
+      {sessionNeedsResume && (
+        <div className={clsx(
+          'border-b px-4 py-2 text-sm',
+          resumeError || sessionRestoreError
+            ? 'border-rose-500/30 bg-rose-500/10 text-rose-100'
+            : 'border-slate-700 bg-slate-800/70 text-slate-200',
+        )}>
+          {resumeError
+            ? `Unable to resume: ${resumeError}`
+            : resuming
+              ? (sessionRestoreError ? 'Retrying session restore…' : 'Resuming suspended session…')
+              : sessionRestoreError
+                ? 'Session failed to restore.'
+                : boundSession?.pressureSuspendedAt
+                  ? 'Session suspended to free memory.'
+                  : boundSession?.idleSuspendedAt
+                    ? 'Session asleep after extended idle.'
+                    : 'Session suspended.'}
+          {!resuming && <button type="button" onClick={() => { void onRetryResume(); }} className="ml-3 text-sky-300 hover:text-sky-200">{resumeError || sessionRestoreError ? 'Retry' : 'Resume'}</button>}
         </div>
       )}
       {!hideTopPanel && (
@@ -1191,7 +1208,7 @@ export function ConversationPane({
                   <button
                     type="button"
                     onClick={() => onSuspend(boundSession.id)}
-                    disabled={suspending || releasing || sessionSuspended}
+                    disabled={suspending || releasing || sessionNeedsResume}
                     title="Keep this conversation in Work and resume it when selected again"
                     className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 transition hover:bg-amber-500/20 disabled:opacity-60"
                   >
@@ -1242,7 +1259,7 @@ export function ConversationPane({
                     <button
                       type="button"
                       onClick={() => onSuspend(boundSession.id)}
-                      disabled={suspending || releasing || sessionSuspended}
+                      disabled={suspending || releasing || sessionNeedsResume}
                       title="Keep this conversation in Work and resume it when selected again"
                       className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 transition hover:bg-amber-500/20 disabled:opacity-60"
                     >
@@ -1354,9 +1371,9 @@ export function ConversationPane({
       </div>
 
       {boundSession?.pendingRequests?.length ? <PendingQuestionCard sessionId={boundSession.id} requests={boundSession.pendingRequests} csrfToken={csrfToken} /> : null}
-      {sessionSuspended ? (
+      {sessionNeedsResume ? (
         <div className="border-t border-slate-800 bg-slate-950/90 px-4 py-4 text-sm text-slate-400">
-          Resume this session to send messages.
+          {sessionRestoreError ? 'Retry restoring this session to send messages.' : 'Resume this session to send messages.'}
         </div>
       ) : boundSession ? (
         <SessionComposer

@@ -312,6 +312,9 @@ export async function buildApp(options: AppOptions = {}) {
   const codexCatchUp = searchBackfill.then(() => indexing.catchUpCodexHistory()).catch((error) => {
     app.log.warn({ err: error }, 'Startup Codex history catch-up failed; use project refresh to rebuild.');
   });
+  const antigravityCatchUp = codexCatchUp.then(() => indexing.catchUpAntigravityHistory()).catch((error) => {
+    app.log.warn({ err: error }, 'Startup Antigravity history catch-up failed; use project refresh to rebuild.');
+  });
 
   app.addHook('onClose', async () => {
     clearInterval(coordinationTimer);
@@ -324,7 +327,7 @@ export async function buildApp(options: AppOptions = {}) {
     clearInterval(wikiBackupTimer);
     await coordinationSocket?.close();
     await indexing.stop();
-    await Promise.all([runtimeCleanup, searchBackfill, codexCatchUp, humanReplyBackfill]);
+    await Promise.all([runtimeCleanup, searchBackfill, codexCatchUp, antigravityCatchUp, humanReplyBackfill]);
     await sessions.stop();
     liveOutputReader.clear();
     await wiki.backup().catch((error) => app.log.warn({ err: error }, 'Final wiki backup failed.'));
