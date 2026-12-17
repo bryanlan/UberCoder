@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ModelProfileService, type WoRunner } from '../src/model-profiles/service.js';
+import { SendRejectedError } from '../src/providers/transport/types.js';
 import { provider } from './helpers/session-fixtures.js';
 import { eventLogLines, structuredSessionFixture, type StructuredSessionFixture } from './helpers/structured-session-fixture.js';
 
@@ -488,5 +489,94 @@ describe('Provisional Auto choices', () => {
     await f.manager.sendInput(session.id, 'two');
     // Routed from the new prompt alone: pressing A discarded the notes of the provisional run.
     expect(routeCalls[1]![2]).toBe('two');
+  });
+});
+
+describe('Auto fallback when the provider rejects the routed model', () => {
+  it('falls back once to Medium and delivers a queued message when the provider rejects the routed model', async () => {
+    const { f, answers } = autoFixture();
+    const { session } = await f.bindNew({ codexProfile: 'auto' });
+    answers.push(routed('gpt-6-luna', 'GPT-6 Luna', 'low'));
+    f.thread(session.conversationRef).failNextSend = new SendRejectedError('Codex does not offer the model gpt-6-luna.', 'model');
+
+    const result = await f.manager.sendKeystrokes(session.id, {
+      keys: ['Enter'],
+      submittedText: 'check why waltium.com fails on public wifi',
+      submissionId: randomUUID(),
+    });
+    expect(result.queuedInput).toBeUndefined();
+    expect(sentTurns(f, session.conversationRef)).toEqual([
+      expect.objectContaining({ text: 'check why waltium.com fails on public wifi', model: 'gpt-6-luna', effort: 'low' }),
+      expect.objectContaining({ text: 'check why waltium.com fails on public wifi', model: 'gpt-6.1-terra', effort: 'high' }),
+    ]);
+    expect(f.row(session.id).queuedInputs).toBeUndefined();
+    expect(f.row(session.id)).toMatchObject({
+      codexProfile: 'auto',
+      autoRoute: {
+        routePending: false,
+        decision: {
+          source: 'fallback',
+          model: 'gpt-6.1-terra',
+          effort: 'high',
+          launchName: 'gpt-6.1-terra',
+          warning: 'Auto unavailable: Codex does not offer the model gpt-6-luna. Using Medium.',
+        },
+      },
+    });
+    expect(eventLogLines(f.row(session.id)).some(line => line.type === 'status' && line.text.includes('Auto unavailable: Codex does not offer the model gpt-6-luna. Using Medium.'))).toBe(true);
+  });
+
+  it('does not fall back on non-model rejections such as missing attachments', async () => {
+    const { f, answers } = autoFixture();
+    const { session } = await f.bindNew({ codexProfile: 'auto' });
+    answers.push(routed('gpt-6-luna', 'GPT-6 Luna', 'low'));
+    f.thread(session.conversationRef).failNextSend = new SendRejectedError('An attached image is missing or cannot be read, so the message was not sent.', 'attachment');
+
+    const result = await f.manager.sendKeystrokes(session.id, {
+      keys: ['Enter'],
+      submittedText: 'look at this screenshot',
+      submissionId: randomUUID(),
+    });
+    expect(result.queuedInput).toMatchObject({ state: 'failed', reason: expect.stringContaining('attached image is missing') });
+    expect(sentTurns(f, session.conversationRef)).toHaveLength(1);
+    expect(f.row(session.id).autoRoute?.decision?.source).toBe('router');
+  });
+
+  it('does not fall back to Medium when the person explicitly chose a fixed profile', async () => {
+    const { f } = autoFixture();
+    const { session } = await f.bindNew({ codexProfile: 'low' });
+    f.thread(session.conversationRef).failNextSend = new SendRejectedError('Codex does not offer the model gpt-6-luna.', 'model');
+
+    const result = await f.manager.sendKeystrokes(session.id, {
+      keys: ['Enter'],
+      submittedText: 'run on low explicitly',
+      submissionId: randomUUID(),
+    });
+    expect(result.queuedInput).toMatchObject({ state: 'failed', reason: 'Codex does not offer the model gpt-6-luna.' });
+    expect(sentTurns(f, session.conversationRef)).toHaveLength(1);
+  });
+
+  it('fails cleanly without looping when Medium also rejects the model', async () => {
+    const { f, answers } = autoFixture();
+    const { session } = await f.bindNew({ codexProfile: 'auto' });
+    answers.push(routed('gpt-6-luna', 'GPT-6 Luna', 'low'));
+    const transport = f.thread(session.conversationRef);
+    const originalSendTurn = transport.sendTurn.bind(transport);
+    transport.sendTurn = async (input) => {
+      transport.calls.push({ method: 'sendTurn', args: [input] });
+      throw new SendRejectedError(`Codex does not offer the model ${input.model}.`, 'model');
+    };
+    try {
+      const result = await f.manager.sendKeystrokes(session.id, {
+        keys: ['Enter'],
+        submittedText: 'still rejected on medium',
+        submissionId: randomUUID(),
+      });
+      expect(result.queuedInput).toMatchObject({ state: 'failed', reason: 'Codex does not offer the model gpt-6.1-terra.' });
+      expect(sentTurns(f, session.conversationRef).map(turn => turn.model)).toEqual(['gpt-6-luna', 'gpt-6.1-terra']);
+      expect(f.row(session.id).autoRoute?.decision?.source).toBe('fallback');
+    } finally {
+      transport.sendTurn = originalSendTurn;
+    }
   });
 });

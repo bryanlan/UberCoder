@@ -390,7 +390,7 @@ export class AntigravitySession implements TransportSession {
   private async buildPrompt(input: TurnInput): Promise<Array<Record<string, unknown>>> {
     return buildPromptBlocks(input, {
       onTransient: (error) => new NotSentError(`The message was not sent: an attachment could not be read (${this.describeError(error)}).`),
-      onMissing: () => new SendRejectedError('An attached image is missing or cannot be read, so the message was not sent.'),
+      onMissing: () => new SendRejectedError('An attached image is missing or cannot be read, so the message was not sent.', 'attachment'),
     });
   }
 
@@ -399,23 +399,23 @@ export class AntigravitySession implements TransportSession {
     const wantThinking = input.effort && input.effort !== this.thinking ? input.effort : undefined;
     if (!wantModel && !wantThinking) return;
     if (wantModel && this.models.length > 0 && !this.models.includes(wantModel)) {
-      throw new SendRejectedError(`Antigravity does not offer the model ${wantModel}.`);
+      throw new SendRejectedError(`Antigravity does not offer the model ${wantModel}.`, 'model');
     }
     // Note: changing the model may change the available thought levels (e.g. Flash has no xhigh), so apply model first.
     if (!wantModel && wantThinking && this.efforts.length > 0 && !this.efforts.includes(wantThinking)) {
-      throw new SendRejectedError(`Antigravity does not offer the thinking level ${wantThinking}.`);
+      throw new SendRejectedError(`Antigravity does not offer the thinking level ${wantThinking}.`, 'model');
     }
     try {
       if (wantModel) this.readOptions(await this.setOption('model', wantModel));
       if (input.effort && input.effort !== this.thinking) {
         if (this.efforts.length > 0 && !this.efforts.includes(input.effort)) {
-          throw new SendRejectedError(`Antigravity does not offer the thinking level ${input.effort}.`);
+          throw new SendRejectedError(`Antigravity does not offer the thinking level ${input.effort}.`, 'model');
         }
         this.readOptions(await this.setOption('thought_level', input.effort));
       }
     } catch (error) {
       if (error instanceof SendRejectedError) throw error;
-      if (error instanceof JsonRpcRequestError) throw new SendRejectedError(`Antigravity refused the model setting: ${this.describeError(error)}`);
+      if (error instanceof JsonRpcRequestError) throw new SendRejectedError(`Antigravity refused the model setting: ${this.describeError(error)}`, 'model');
       const notSent = new NotSentError(`The message was not sent: ${this.describeError(error)}`);
       notSent.cause = error;
       throw notSent;

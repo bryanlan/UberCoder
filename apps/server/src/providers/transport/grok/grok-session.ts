@@ -331,7 +331,7 @@ export class GrokSession implements TransportSession {
   private async buildPrompt(input: TurnInput): Promise<Array<Record<string, unknown>>> {
     return buildPromptBlocks(input, {
       onTransient: (error) => new NotSentError(`The message was not sent: an attachment could not be read (${this.describeError(error)}).`),
-      onMissing: () => new SendRejectedError('An attached image is missing or cannot be read, so the message was not sent.'),
+      onMissing: () => new SendRejectedError('An attached image is missing or cannot be read, so the message was not sent.', 'attachment'),
     });
   }
 
@@ -345,7 +345,7 @@ export class GrokSession implements TransportSession {
     const wantEffort = input.effort && input.effort !== this.effort ? input.effort : undefined;
     if (!wantModel && !wantEffort) return;
     if (wantModel && this.models.length > 0 && !this.models.some(model => model.id === wantModel)) {
-      throw new SendRejectedError(`Grok does not offer the model ${wantModel}.`);
+      throw new SendRejectedError(`Grok does not offer the model ${wantModel}.`, 'model');
     }
     try {
       // Model first: the efforts a model accepts depend on it.
@@ -354,7 +354,7 @@ export class GrokSession implements TransportSession {
       if (input.effort && input.effort !== this.effort) this.readOptions(await this.setOption('reasoning_effort', input.effort));
     } catch (error) {
       if (error instanceof JsonRpcRequestError) {
-        throw new SendRejectedError(`Grok refused the model setting: ${this.describeError(error)}`);
+        throw new SendRejectedError(`Grok refused the model setting: ${this.describeError(error)}`, 'model');
       }
       const notSent = new NotSentError(`The message was not sent: ${this.describeError(error)}`);
       notSent.cause = error;

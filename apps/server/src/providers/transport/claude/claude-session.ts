@@ -24,6 +24,7 @@ import {
   PreviousTurnActiveError,
   RequestNotPendingError,
   SendRejectedError,
+  type SendRejectedReason,
   TurnNotActiveError,
   type ProviderFailure,
   type RequestResponse,
@@ -421,10 +422,8 @@ export class ClaudeSession implements TransportSession {
     let record: TurnRecord | undefined;
     try {
       const uuid = this.newUuid(input.clientMessageId);
-      const frame = await this.beforeWrite(async () => {
-        await this.applySettings(input);
-        return this.buildUserFrame(uuid, input);
-      });
+      await this.beforeWrite(() => this.applySettings(input), 'model');
+      const frame = await this.beforeWrite(() => this.buildUserFrame(uuid, input), 'attachment');
       // Registered before the write: the CLI can answer before the write callback runs.
       record = this.newRecord(uuid, 'user');
       record.sent = false;
@@ -649,7 +648,7 @@ export class ClaudeSession implements TransportSession {
    *    be fitted. Retrying would only repeat the failure (and the `set_model` request with it), so the message fails with the
    *    reason as {@link SendRejectedError}.
    */
-  private async beforeWrite<T>(work: () => Promise<T>): Promise<T> {
+  private async beforeWrite<T>(work: () => Promise<T>, rejectReason: SendRejectedReason = 'other'): Promise<T> {
     try {
       return await work();
     } catch (error) {
@@ -660,7 +659,7 @@ export class ClaudeSession implements TransportSession {
         notSent.cause = error;
         throw notSent;
       }
-      const rejected = new SendRejectedError(`The message could not be sent: ${reason}`);
+      const rejected = new SendRejectedError(`The message could not be sent: ${reason}`, rejectReason);
       rejected.cause = error;
       throw rejected;
     }
@@ -721,7 +720,7 @@ export class ClaudeSession implements TransportSession {
     const record = this.recordById(turnId);
     if (!record || record.terminal) throw new TurnNotActiveError(turnId);
     const uuid = this.newUuid(input.clientMessageId);
-    const frame = await this.beforeWrite(() => this.buildUserFrame(uuid, input, now ? 'now' : undefined));
+    const frame = await this.beforeWrite(() => this.buildUserFrame(uuid, input, now ? 'now' : undefined), 'attachment');
     // Registered before the write: the CLI can answer before the write callback runs.
     this.byUuid.set(uuid, { uuid, kind: 'steer', record, preempts: now, ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}) });
     record.uuids.push(uuid);

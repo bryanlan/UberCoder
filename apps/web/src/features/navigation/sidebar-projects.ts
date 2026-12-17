@@ -1,4 +1,4 @@
-import { PROVIDERS, type ProjectSummary, type ProviderId, type TreeResponse } from '@agent-console/shared';
+import { PROVIDERS, type ProjectSummary, type ProviderId, type SessionQueuedInput, type TreeResponse } from '@agent-console/shared';
 import { getConversationStatusColor } from './work-status';
 
 type ConversationItem = ProjectSummary['providers'][ProviderId]['conversations'][number];
@@ -16,6 +16,7 @@ export interface SidebarConversation {
   idleSuspendedAt?: string;
   autoTrackedAt?: string;
   runFailure?: BoundSessionItem['runFailure'];
+  failedQueuedInput?: SessionQueuedInput;
   launchContext?: BoundSessionItem['launchContext'];
 }
 
@@ -31,7 +32,9 @@ function getConversationRecencyTimestamp(
   if (!session) {
     return conversation.updatedAt;
   }
-  return session.lastCompletedAt ?? conversation.updatedAt;
+  const base = session.lastCompletedAt ?? conversation.updatedAt;
+  const failedAt = session.queuedInputs?.find((input) => input.state === 'failed')?.requestedAt;
+  return failedAt && failedAt > base ? failedAt : base;
 }
 
 export function deriveSidebarProjects({
@@ -60,6 +63,7 @@ export function deriveSidebarProjects({
         .flatMap((provider) => project.providers[provider].conversations.map((conversation) => {
           const session = boundSessionMap.get(`${project.slug}:${provider}:${conversation.ref}`);
           const activityTimestamp = getConversationRecencyTimestamp(conversation, session);
+          const failedQueuedInput = session?.queuedInputs?.find((input) => input.state === 'failed');
           return {
             provider,
             conversation,
@@ -72,12 +76,13 @@ export function deriveSidebarProjects({
             idleSuspendedAt: session?.idleSuspendedAt,
             autoTrackedAt: session?.autoTrackedAt,
             runFailure: session?.runFailure,
+            failedQueuedInput,
             launchContext: session?.launchContext,
           };
         }));
       const combinedConversations = listedConversations.filter((item) => {
         if (!workMode) return true;
-        if (item.conversation.isBound && (item.sessionStatus === 'error' || Boolean(item.runFailure))) return true;
+        if (item.conversation.isBound && (item.sessionStatus === 'error' || Boolean(item.runFailure) || Boolean(item.failedQueuedInput))) return true;
         const color = getConversationStatusColor(item.conversation.isBound, item.lastResponseAt, item.isWorking, nowMs, item.runFailure);
         if (color === 'unbound' || color === 'gray') return false;
         if (color === 'red') return true;

@@ -969,3 +969,78 @@ it('shows server total count in Show all and offers Load older when more history
   await user.click(screen.getByRole('button', { name: 'Show less' }));
   expect(screen.queryByText('Chat 3')).not.toBeInTheDocument();
 });
+
+it('keeps a new bound session with a failed queued message visible in Work Mode with a Send failed badge', () => {
+  const tree: TreeResponse = {
+    structuredProviders: ['antigravity'],
+    projects: [{
+      slug: 'waltiumweb',
+      directoryName: 'waltiumweb',
+      displayName: 'waltiumweb',
+      path: '/tmp/waltiumweb',
+      tags: [],
+      allowedLocalhostPorts: [],
+      providers: {
+        codex: { id: 'codex', label: 'Codex', conversations: [] },
+        claude: { id: 'claude', label: 'Claude', conversations: [] },
+        grok: { id: 'grok', label: 'Grok', conversations: [] },
+        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+        antigravity: {
+          id: 'antigravity',
+          label: 'Antigravity',
+          conversations: [{
+            ref: 'failed-first-msg',
+            kind: 'history',
+            projectSlug: 'waltiumweb',
+            provider: 'antigravity',
+            title: 'New Antigravity conversation',
+            updatedAt: '2026-12-17T03:40:38.417Z',
+            isBound: true,
+            boundSessionId: 'session-send-failed',
+            degraded: false,
+          }],
+        },
+      },
+    }],
+    boundSessions: [{
+      id: 'session-send-failed',
+      provider: 'antigravity',
+      projectSlug: 'waltiumweb',
+      conversationRef: 'failed-first-msg',
+      status: 'bound',
+      shouldRestore: true,
+      title: 'New Antigravity conversation',
+      startedAt: '2026-12-17T03:40:38.417Z',
+      updatedAt: '2026-12-17T03:41:23.901Z',
+      isWorking: false,
+      queuedInputs: [{
+        requestId: 'req-1',
+        text: 'public wifi cert error',
+        requestedAt: '2026-12-17T03:41:23.343Z',
+        state: 'failed',
+        reason: 'Antigravity does not offer the model gemini-3.8-flash.',
+      }],
+    }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Sidebar
+          tree={tree} open workMode activeOnly onToggleActiveOnly={() => {}} recentActivitySortEnabled={false} manualProjectOrder={[]}
+          onClose={() => {}} onToggleWorkMode={() => {}} onNewConversation={() => {}} onStartConversation={async () => true}
+          onToggleRecentActivity={async () => {}} onReorderProjects={async () => {}}
+          onRenameProject={async () => true} onRebindConversation={async () => true}
+          onRenameConversation={async () => true} updatingUiPreferences={false}
+          onCloseConversation={async () => true} onRefresh={() => {}} refreshing={false}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('link', { name: /New Antigravity conversation/ })).toBeInTheDocument();
+  const badge = screen.getByText('Send failed');
+  expect(badge).toHaveAttribute('title', 'Antigravity does not offer the model gemini-3.8-flash.');
+  const dot = container.querySelector('a span.rounded-full');
+  expect(dot?.className).toContain('bg-rose-500');
+  expect(dot?.getAttribute('title')).toContain('Message not sent · open to review');
+});

@@ -233,6 +233,7 @@ function ConversationLink({
   pressureSuspendedAt,
   idleSuspendedAt,
   runFailure,
+  failedQueuedInput,
   autoTrackedAt,
   launchContext,
   agentControlled,
@@ -262,6 +263,7 @@ function ConversationLink({
   pressureSuspendedAt?: string;
   idleSuspendedAt?: string;
   runFailure?: RunFailure;
+  failedQueuedInput?: import('@agent-console/shared').SessionQueuedInput;
   autoTrackedAt?: string;
   launchContext?: import('@agent-console/shared').AgentLaunchContext;
   agentControlled?: { launcherName: string };
@@ -276,7 +278,8 @@ function ConversationLink({
   const active = location.pathname === href;
   const suspended = Boolean(manualSuspendedAt || pressureSuspendedAt || idleSuspendedAt);
   const restoreError = isBound && sessionStatus === 'error';
-  const indicatorClassName = restoreError
+  const sendError = isBound && Boolean(failedQueuedInput);
+  const indicatorClassName = restoreError || (sendError && !isWorking)
     ? 'bg-rose-500'
     : conversationStatusClasses[getConversationStatusColor(isBound, lastResponseAt, isWorking, nowMs, runFailure)];
 
@@ -362,7 +365,7 @@ function ConversationLink({
         <span
           className={clsx('h-2.5 w-2.5 shrink-0 rounded-full', indicatorClassName)}
           title={[
-            !isBound ? 'History' : restoreError ? 'Restore failed · select to retry' : isWorking ? 'AI is thinking' : runFailure ? (runFailure.status === 'retrying' ? 'Retrying after provider error' : runFailure.status === 'scheduled' ? 'Retry scheduled after provider error' : 'Provider stopped · review failure') : lastResponseAt ? `Ready for you · response ${formatRelativeAge(lastResponseAt, nowMs)}` : 'No completed response yet',
+            !isBound ? 'History' : restoreError ? 'Restore failed · select to retry' : isWorking ? 'AI is thinking' : sendError ? 'Message not sent · open to review' : runFailure ? (runFailure.status === 'retrying' ? 'Retrying after provider error' : runFailure.status === 'scheduled' ? 'Retry scheduled after provider error' : 'Provider stopped · review failure') : lastResponseAt ? `Ready for you · response ${formatRelativeAge(lastResponseAt, nowMs)}` : 'No completed response yet',
             pressureSuspendedAt ? 'Suspended to free memory · select to resume' : manualSuspendedAt ? 'Suspended · select to resume' : idleSuspendedAt ? 'Asleep after extended idle · select to resume' : undefined,
             `Last activity: ${formatRelativeAge(lastInteractionAt, nowMs)}`,
             autoTrackedAt ? `Auto-tracked: ${formatRelativeAge(autoTrackedAt, nowMs)}` : undefined,
@@ -373,11 +376,12 @@ function ConversationLink({
         ) : null}
         <div className="min-w-0 flex-1">
           <TitleTooltip text={title} className="line-clamp-1 min-w-0" />
-          <div className="mobile-chat-preview mt-0.5 hidden truncate text-xs text-slate-500">{excerpt || (restoreError ? 'Restore failed · select to retry' : suspended ? 'Select to resume' : !isBound ? 'History' : runFailure ? 'Check session status' : isWorking ? 'Working' : 'Ready')}</div>
-          {(launcherName || restoreError || suspended || runFailure) && (
+          <div className="mobile-chat-preview mt-0.5 hidden truncate text-xs text-slate-500">{excerpt || (restoreError ? 'Restore failed · select to retry' : sendError ? 'Message not sent · open to review' : suspended ? 'Select to resume' : !isBound ? 'History' : runFailure ? 'Check session status' : isWorking ? 'Working' : 'Ready')}</div>
+          {(launcherName || restoreError || suspended || sendError || runFailure) && (
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
               {launcherName && <span className="hidden shrink-0 text-[10px] text-sky-300 md:inline" title={`Launched by ${launcherName} under Bryan's standing grants`}>Launched by {launcherName.slice(0, 24)}</span>}
               {restoreError ? <span className="shrink-0 rounded bg-rose-500/15 px-1.5 text-xs text-rose-200">Restore failed</span> : suspended && <span className="shrink-0 rounded bg-slate-700/70 px-1.5 text-xs text-slate-200">Suspended</span>}
+              {failedQueuedInput && <span className="shrink-0 rounded bg-rose-500/15 px-1.5 text-xs text-rose-200" title={failedQueuedInput.reason}>Send failed</span>}
               {runFailure && <span className="shrink-0 rounded bg-amber-400/15 px-1.5 text-xs text-amber-200" title={runFailure.message}>
                 {runFailure.status === 'scheduled' ? 'Retry scheduled' : runFailure.status === 'retrying' ? 'Retrying' : 'Stopped'}
               </span>}
@@ -834,7 +838,7 @@ function ProjectSection({
       <div className="ml-7 mt-2 border-l border-slate-800 pl-3">
         {project.combinedConversations.length > 0 ? (
           <div className="space-y-1">
-            {displayedConversations.map(({ provider, conversation, activityTimestamp, lastResponseAt, sessionStatus, isWorking, manualSuspendedAt, pressureSuspendedAt, idleSuspendedAt, autoTrackedAt, runFailure, launchContext }) => (
+            {displayedConversations.map(({ provider, conversation, activityTimestamp, lastResponseAt, sessionStatus, isWorking, manualSuspendedAt, pressureSuspendedAt, idleSuspendedAt, autoTrackedAt, runFailure, failedQueuedInput, launchContext }) => (
               <ConversationLink
                 key={`${provider}:${conversation.ref}`}
                 nowMs={nowMs}
@@ -862,6 +866,7 @@ function ProjectSection({
                 pressureSuspendedAt={pressureSuspendedAt}
                 idleSuspendedAt={idleSuspendedAt}
                 runFailure={runFailure}
+                failedQueuedInput={failedQueuedInput}
                 autoTrackedAt={autoTrackedAt}
                 launchContext={launchContext}
                 agentControlled={conversation.agentControlled}

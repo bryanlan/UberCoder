@@ -282,11 +282,15 @@ export class NotSentError extends Error {
  * provider refused a setting the message carries (a model or effort), or an attachment is missing or unreadable. Unlike
  * {@link NotSentError} the caller must not retry: it shows `message` to the person, who decides what to do with the message.
  */
+export type SendRejectedReason = 'model' | 'attachment' | 'other';
+
 export class SendRejectedError extends Error {
   readonly code = 'send_rejected';
-  constructor(message = 'The message could not be sent.') {
+  readonly reason: SendRejectedReason;
+  constructor(message = 'The message could not be sent.', reason: SendRejectedReason = 'other') {
     super(message);
     this.name = 'SendRejectedError';
+    this.reason = reason;
   }
 }
 

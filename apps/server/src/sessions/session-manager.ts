@@ -2180,7 +2180,8 @@ export class SessionManager {
       if (initialPrompt) {
         if (input.initialPromptIsHuman !== false && !input.autoDecision) await this.routeAutoBeforeTurn(current, initialPrompt);
         const initialRequestId = randomUUID();
-        await this.structured.submitHuman(current, { requestId: initialRequestId, text: initialPrompt });
+        await this.submitHumanWithAutoFallback(current, { requestId: initialRequestId, text: initialPrompt });
+        current = this.mustGetSession(sessionId);
         // An automatic opening prompt (a launch brief) is not the person's message and is not recorded.
         if (input.initialPromptIsHuman !== false) this.recordTypedInput(current, initialRequestId, initialPrompt, nowIso(), 'immediate');
         recordedInitialUserInput = recordedUserInputFromEvent(this.appendEvent(current, {
@@ -3112,7 +3113,7 @@ export class SessionManager {
     const requestId = randomUUID();
     try {
       options?.beforeSend?.();
-      const { turnId } = await this.structured.submitHuman(session, { requestId, text }, structuredImages(text, this.imageStoreDir),
+      const { turnId } = await this.submitHumanWithAutoFallback(session, { requestId, text }, structuredImages(text, this.imageStoreDir),
         options?.beforeSend !== undefined);
       options?.submitted?.(turnId);
     } catch (error) {
@@ -3224,7 +3225,7 @@ export class SessionManager {
     this.saveQueuedInput(sessionId, sending);
     try {
       await this.routeAutoBeforeTurn(session, record.text);
-      const sent = await this.structured.submitHuman(session, record, structuredImages(record.text, this.imageStoreDir));
+      const sent = await this.submitHumanWithAutoFallback(session, record, structuredImages(record.text, this.imageStoreDir));
       const inputAt = nowIso();
       // Typed when the journal accepted it; a no-op when the originating request already recorded it.
       this.recordTypedInput(session, record.requestId, record.text, record.requestedAt, record.requestId === originRequestId ? 'immediate' : 'queued');
@@ -3526,6 +3527,42 @@ export class SessionManager {
       // Never block the message: it runs on the model the session already has.
       this.logger?.warn({ err: error, sessionId: session.id }, 'Auto routing failed; the message runs on the current model.');
     }
+  }
+
+  /**
+   * Sends a human message, falling back once to Medium if the provider rejects the model or thinking level Auto picked
+   * (for example, when a catalog entry names a model the provider retired). Non-model rejections (such as missing images)
+   * and fixed-profile selections fail immediately without retrying.
+   */
+  private async submitHumanWithAutoFallback(
+    session: BoundSession,
+    record: Pick<QueuedInputRecord, 'requestId' | 'text'>,
+    images?: Parameters<StructuredSessionService['submitHuman']>[2],
+    idleOnly = false,
+  ): Promise<{ turnId: string; mode: 'turn' | 'steer' }> {
+    try {
+      return await this.structured.submitHuman(session, record, images, idleOnly);
+    } catch (error) {
+      if (!(error instanceof SendRejectedError) || error.reason !== 'model') throw error;
+      const fellBack = await this.fallbackAutoToMediumAfterModelRejection(session.id, error.message);
+      if (!fellBack) throw error;
+      return await this.structured.submitHuman(fellBack, record, images, idleOnly);
+    }
+  }
+
+  /** Switches an Auto session from a rejected router choice to the provider's Medium profile, once per failure. */
+  private async fallbackAutoToMediumAfterModelRejection(sessionId: string, rejectionMessage: string): Promise<BoundSession | undefined> {
+    const latest = this.db.boundSessions.getById(sessionId);
+    if (!latest || activeModelProfile(latest) !== 'auto') return undefined;
+    const currentDecision = latest.autoRoute?.decision;
+    if (!currentDecision || currentDecision.source !== 'router') return undefined;
+    const medium = await this.modelProfiles.entry(latest.provider, 'medium').catch(() => undefined);
+    if (!medium) return undefined;
+    if (medium.launchName === currentDecision.launchName && medium.effort === currentDecision.effort) return undefined;
+    const decision = fallbackDecision(rejectionMessage, medium);
+    await this.applyAutoDecision(latest, decision, { routePending: false, decision });
+    const updated = this.db.boundSessions.getById(sessionId);
+    return updated?.autoRoute?.decision?.source === 'fallback' ? updated : undefined;
   }
 
   /** Applies a decision through the same switch the level buttons use, and commits `route` as the row's Auto state with it. */

@@ -33,12 +33,14 @@ function project({
   codex = [],
   claude = [],
   grok = [],
+  antigravity = [],
 }: {
   slug: string;
   displayName: string;
   codex?: ConversationSummary[];
   claude?: ConversationSummary[];
   grok?: ConversationSummary[];
+  antigravity?: ConversationSummary[];
 }): ProjectSummary {
   return {
     slug,
@@ -52,7 +54,7 @@ function project({
       claude: { id: 'claude', label: 'Claude', conversations: claude },
       grok: { id: 'grok', label: 'Grok', conversations: grok },
       vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
-      antigravity: { id: 'antigravity', label: 'Antigravity', conversations: [] },
+      antigravity: { id: 'antigravity', label: 'Antigravity', conversations: antigravity },
     },
   };
 }
@@ -519,6 +521,57 @@ describe('agent-controlled chats', () => {
         ...flags,
       });
       expect(derived[0]?.combinedConversations.map((item) => item.conversation.ref)).toEqual(['stopped-idle', 'scheduled-stale']);
+    }
+  });
+
+  it('keeps a new bound session with a failed queued input visible in Work Mode and bumps recency to the failed send', () => {
+    const failedSendTree: TreeResponse = {
+      structuredProviders: ['antigravity'],
+      projects: [project({
+        slug: 'waltiumweb',
+        displayName: 'waltiumweb',
+        antigravity: [
+          { ...conversation({ ref: 'new-failed-send', provider: 'antigravity', projectSlug: 'waltiumweb', updatedAt: '2026-12-17T03:40:38.417Z', isBound: true }), boundSessionId: 'session-send-fail' },
+        ],
+      })],
+      boundSessions: [{
+        ...boundSession({ projectSlug: 'waltiumweb', provider: 'antigravity', conversationRef: 'new-failed-send' }),
+        id: 'session-send-fail',
+        status: 'bound',
+        lastResponseAt: undefined,
+        isWorking: false,
+        queuedInputs: [{
+          requestId: 'req-1',
+          text: 'public wifi cert error',
+          requestedAt: '2026-12-17T03:41:23.343Z',
+          state: 'failed',
+          reason: 'Antigravity does not offer the model gemini-3.8-flash.',
+        }],
+      }],
+    };
+    const nowMs = Date.parse('2026-12-17T03:50:00.000Z');
+    for (const flags of [
+      { activeOnly: false, recentActivity: false },
+      { activeOnly: true, recentActivity: false },
+      { activeOnly: false, recentActivity: true },
+    ]) {
+      const derived = deriveSidebarProjects({
+        tree: failedSendTree,
+        workMode: true,
+        recentActivitySortEnabled: true,
+        manualProjectOrder: [],
+        nowMs,
+        ...flags,
+      });
+      expect(derived[0]?.combinedConversations).toHaveLength(1);
+      expect(derived[0]?.combinedConversations[0]).toMatchObject({
+        conversation: { ref: 'new-failed-send' },
+        activityTimestamp: '2026-12-17T03:41:23.343Z',
+        failedQueuedInput: {
+          state: 'failed',
+          reason: 'Antigravity does not offer the model gemini-3.8-flash.',
+        },
+      });
     }
   });
 });
