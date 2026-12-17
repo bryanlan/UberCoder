@@ -341,9 +341,9 @@ describe('Active only', () => {
   };
 
   it.each([
-    { activeOnly: false, recentActivity: false, refs: ['green', 'amber', 'retrying', 'manual', 'idle', 'red', 'yellow', 'purple', 'pressure'] },
-    { activeOnly: true, recentActivity: false, refs: ['green', 'amber', 'retrying', 'idle', 'red', 'yellow', 'purple'] },
-    { activeOnly: false, recentActivity: true, refs: ['green', 'amber', 'retrying', 'manual', 'idle', 'red', 'yellow', 'pressure'] },
+    { activeOnly: false, recentActivity: false, refs: ['green', 'amber', 'retrying', 'manual', 'idle', 'red', 'yellow', 'purple', 'failed', 'pressure'] },
+    { activeOnly: true, recentActivity: false, refs: ['green', 'amber', 'retrying', 'idle', 'red', 'yellow', 'purple', 'failed'] },
+    { activeOnly: false, recentActivity: true, refs: ['green', 'amber', 'retrying', 'manual', 'idle', 'red', 'yellow', 'failed', 'pressure'] },
   ])('filters by status and suspension: $activeOnly / $recentActivity', ({ refs, ...filters }) => {
     const projects = deriveSidebarProjects({ tree, workMode: true, recentActivitySortEnabled: true, manualProjectOrder: [], nowMs, ...filters });
     expect(projects.map(item => item.slug)).toEqual(['alpha', 'empty']);
@@ -454,6 +454,71 @@ describe('agent-controlled chats', () => {
         ...flags,
       });
       expect(derived[0]?.combinedConversations.map((item) => [item.conversation.ref, item.sessionStatus])).toEqual([['errored-idle', 'error']]);
+    }
+  });
+
+  it('keeps a bound session with a stopped or scheduled run failure visible in Work Mode even when idle-suspended or stale', () => {
+    const failedTree: TreeResponse = {
+      structuredProviders: [],
+      projects: [project({
+        slug: 'waltiumweb',
+        displayName: 'waltiumweb',
+        claude: [
+          { ...conversation({ ref: 'stopped-idle', provider: 'claude', projectSlug: 'waltiumweb', updatedAt: '2026-12-16T04:38:19.126Z', isBound: true }), boundSessionId: 'session-stopped' },
+          { ...conversation({ ref: 'scheduled-stale', provider: 'claude', projectSlug: 'waltiumweb', updatedAt: '2026-12-10T04:38:19.126Z', isBound: true }), boundSessionId: 'session-scheduled' },
+        ],
+      })],
+      boundSessions: [
+        {
+          ...boundSession({ projectSlug: 'waltiumweb', provider: 'claude', conversationRef: 'stopped-idle' }),
+          id: 'session-stopped',
+          status: 'bound',
+          lastResponseAt: undefined,
+          idleSuspendedAt: '2026-12-16T05:51:01.351Z',
+          runFailure: {
+            turnId: 'turn-1',
+            failedAt: '2026-12-16T04:55:31.486Z',
+            code: 'unknown',
+            message: 'API Error: connection failed',
+            attempts: 0,
+            maxAttempts: 3,
+            status: 'stopped',
+            stoppedReason: 'Requires attention.',
+          },
+        },
+        {
+          ...boundSession({ projectSlug: 'waltiumweb', provider: 'claude', conversationRef: 'scheduled-stale' }),
+          id: 'session-scheduled',
+          status: 'bound',
+          lastResponseAt: '2026-12-10T04:38:19.126Z',
+          manualSuspendedAt: '2026-12-10T05:00:00.000Z',
+          runFailure: {
+            turnId: 'turn-2',
+            failedAt: '2026-12-16T04:55:31.486Z',
+            code: 'network',
+            message: 'Temporary failure',
+            attempts: 1,
+            maxAttempts: 3,
+            status: 'scheduled',
+          },
+        },
+      ],
+    };
+    const nowMs = Date.parse('2026-12-16T13:30:00.000Z');
+    for (const flags of [
+      { activeOnly: false, recentActivity: false },
+      { activeOnly: true, recentActivity: false },
+      { activeOnly: false, recentActivity: true },
+    ]) {
+      const derived = deriveSidebarProjects({
+        tree: failedTree,
+        workMode: true,
+        recentActivitySortEnabled: true,
+        manualProjectOrder: [],
+        nowMs,
+        ...flags,
+      });
+      expect(derived[0]?.combinedConversations.map((item) => item.conversation.ref)).toEqual(['stopped-idle', 'scheduled-stale']);
     }
   });
 });

@@ -77,7 +77,7 @@ export function deriveSidebarProjects({
         }));
       const combinedConversations = listedConversations.filter((item) => {
         if (!workMode) return true;
-        if (item.conversation.isBound && item.sessionStatus === 'error') return true;
+        if (item.conversation.isBound && (item.sessionStatus === 'error' || Boolean(item.runFailure))) return true;
         const color = getConversationStatusColor(item.conversation.isBound, item.lastResponseAt, item.isWorking, nowMs, item.runFailure);
         if (color === 'unbound' || color === 'gray') return false;
         if (color === 'red') return true;

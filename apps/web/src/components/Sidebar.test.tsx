@@ -627,3 +627,274 @@ describe('Start (provider-neutral new chat)', () => {
     }
   });
 });
+
+it('keeps a provider-stopped idle-suspended bound session visible in Work Mode and Active Only', () => {
+  const tree: TreeResponse = {
+    structuredProviders: ['claude'],
+    projects: [{
+      slug: 'waltiumweb',
+      directoryName: 'waltiumweb',
+      displayName: 'waltiumweb',
+      path: '/tmp/waltiumweb',
+      tags: [],
+      allowedLocalhostPorts: [],
+      providers: {
+        codex: { id: 'codex', label: 'Codex', conversations: [] },
+        claude: {
+          id: 'claude',
+          label: 'Claude',
+          conversations: [{
+            ref: 'launch-chat',
+            kind: 'history',
+            projectSlug: 'waltiumweb',
+            provider: 'claude',
+            title: 'Prepare homepage for launch',
+            updatedAt: '2026-12-16T04:38:19.126Z',
+            isBound: true,
+            boundSessionId: 'session-stopped',
+            degraded: false,
+          }],
+        },
+        grok: { id: 'grok', label: 'Grok', conversations: [] },
+        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+        antigravity: { id: 'antigravity', label: 'Antigravity', conversations: [] },
+      },
+    }],
+    boundSessions: [{
+      id: 'session-stopped',
+      provider: 'claude',
+      projectSlug: 'waltiumweb',
+      conversationRef: 'launch-chat',
+      status: 'bound',
+      shouldRestore: true,
+      title: 'Prepare homepage for launch',
+      startedAt: '2026-12-14T15:23:32.259Z',
+      updatedAt: '2026-12-16T05:51:01.352Z',
+      lastResponseAt: '2026-12-16T04:38:19.233Z',
+      idleSuspendedAt: '2026-12-16T05:51:01.351Z',
+      isWorking: false,
+      runFailure: {
+        turnId: 'turn-1',
+        failedAt: '2026-12-16T04:55:31.486Z',
+        code: 'unknown',
+        message: 'API Error: connection lost',
+        attempts: 0,
+        maxAttempts: 3,
+        status: 'stopped',
+        stoppedReason: 'This error requires your attention; it will not be retried automatically.',
+      },
+    }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Sidebar
+          tree={tree} open workMode activeOnly onToggleActiveOnly={() => {}} recentActivitySortEnabled={false} manualProjectOrder={[]}
+          onClose={() => {}} onToggleWorkMode={() => {}} onNewConversation={() => {}} onStartConversation={async () => true}
+          onToggleRecentActivity={async () => {}} onReorderProjects={async () => {}}
+          onRenameProject={async () => true} onRebindConversation={async () => true}
+          onRenameConversation={async () => true} updatingUiPreferences={false}
+          onCloseConversation={async () => true} onRefresh={() => {}} refreshing={false}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('link', { name: /Prepare homepage for launch/ })).toBeInTheDocument();
+  expect(screen.getByText('Stopped')).toBeInTheDocument();
+});
+
+it('shows a desktop Project dropdown when Work Mode is off and filters projects by selection', async () => {
+  const twoProjectTree: TreeResponse = {
+    structuredProviders: ['claude'],
+    projects: [
+      {
+        slug: 'alpha',
+        directoryName: 'alpha',
+        displayName: 'Alpha',
+        path: '/tmp/alpha',
+        tags: [],
+        allowedLocalhostPorts: [],
+        providers: {
+          codex: { id: 'codex', label: 'Codex', conversations: [] },
+          claude: {
+            id: 'claude',
+            label: 'Claude',
+            conversations: [{
+              ref: 'alpha-1',
+              kind: 'history',
+              projectSlug: 'alpha',
+              provider: 'claude',
+              title: 'Alpha history chat',
+              updatedAt: '2026-12-16T04:00:00.000Z',
+              isBound: false,
+              degraded: false,
+            }],
+          },
+          grok: { id: 'grok', label: 'Grok', conversations: [] },
+          vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+          antigravity: { id: 'antigravity', label: 'Antigravity', conversations: [] },
+        },
+      },
+      {
+        slug: 'waltiumweb',
+        directoryName: 'waltiumweb',
+        displayName: 'waltiumweb',
+        path: '/tmp/waltiumweb',
+        tags: [],
+        allowedLocalhostPorts: [],
+        providers: {
+          codex: { id: 'codex', label: 'Codex', conversations: [] },
+          claude: {
+            id: 'claude',
+            label: 'Claude',
+            conversations: [{
+              ref: 'web-1',
+              kind: 'history',
+              projectSlug: 'waltiumweb',
+              provider: 'claude',
+              title: 'Prepare homepage for launch',
+              updatedAt: '2026-12-16T04:38:19.126Z',
+              isBound: false,
+              degraded: false,
+            }],
+          },
+          grok: { id: 'grok', label: 'Grok', conversations: [] },
+          vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+          antigravity: { id: 'antigravity', label: 'Antigravity', conversations: [] },
+        },
+      },
+    ],
+    boundSessions: [],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const renderWith = (workMode: boolean, tree = twoProjectTree) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Sidebar
+          tree={tree} open workMode={workMode} activeOnly={false} onToggleActiveOnly={() => {}} recentActivitySortEnabled={false} manualProjectOrder={[]}
+          onClose={() => {}} onToggleWorkMode={() => {}} onNewConversation={() => {}} onStartConversation={async () => true}
+          onToggleRecentActivity={async () => {}} onReorderProjects={async () => {}}
+          onRenameProject={async () => true} onRebindConversation={async () => true}
+          onRenameConversation={async () => true} updatingUiPreferences={false}
+          onCloseConversation={async () => true} onRefresh={() => {}} refreshing={false}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderWith(true));
+  expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
+
+  view.rerender(renderWith(false));
+  const dropdown = screen.getByRole('combobox', { name: 'Project' });
+  expect(screen.queryByRole('combobox', { name: 'Chats per project' })).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Alpha history chat/ })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Prepare homepage for launch/ })).toBeInTheDocument();
+
+  const user = userEvent.setup();
+  await user.selectOptions(dropdown, 'waltiumweb');
+  expect(screen.queryByRole('link', { name: /Alpha history chat/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Prepare homepage for launch/ })).toBeInTheDocument();
+
+  await user.selectOptions(dropdown, '');
+  expect(screen.getByRole('link', { name: /Alpha history chat/ })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Prepare homepage for launch/ })).toBeInTheDocument();
+
+  await user.selectOptions(dropdown, 'waltiumweb');
+  expect(view.container.querySelectorAll('section')).toHaveLength(1);
+  expect(view.container.querySelector('section')).toHaveAttribute('draggable', 'false');
+
+  // Turning Work Mode back on re-enables manual drag reordering for all projects.
+  view.rerender(renderWith(true));
+  const workModeSections = [...view.container.querySelectorAll('section')];
+  expect(workModeSections).toHaveLength(2);
+  expect(workModeSections.every((section) => section.getAttribute('draggable') === 'true')).toBe(true);
+
+  // Removing a selected project clears the stored filter so returning it does not re-filter Browse mode.
+  view.rerender(renderWith(false));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'waltiumweb');
+  view.rerender(renderWith(false, { ...twoProjectTree, projects: [twoProjectTree.projects[0]!] }));
+  expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('');
+  expect(screen.getByRole('link', { name: /Alpha history chat/ })).toBeInTheDocument();
+
+  view.rerender(renderWith(false, twoProjectTree));
+  expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('');
+  expect(screen.getByRole('link', { name: /Alpha history chat/ })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Prepare homepage for launch/ })).toBeInTheDocument();
+});
+
+it('describes retrying status in the status-dot tooltip instead of Ready for you', () => {
+  const tree: TreeResponse = {
+    structuredProviders: ['codex'],
+    projects: [{
+      slug: 'alpha',
+      directoryName: 'alpha',
+      displayName: 'Alpha',
+      path: '/tmp/alpha',
+      tags: [],
+      allowedLocalhostPorts: [],
+      providers: {
+        codex: {
+          id: 'codex',
+          label: 'Codex',
+          conversations: [{
+            ref: 'retrying-chat',
+            kind: 'history',
+            projectSlug: 'alpha',
+            provider: 'codex',
+            title: 'Retrying job',
+            updatedAt: '2026-12-16T04:00:00.000Z',
+            isBound: true,
+            boundSessionId: 'session-retry',
+            degraded: false,
+          }],
+        },
+        claude: { id: 'claude', label: 'Claude', conversations: [] },
+        grok: { id: 'grok', label: 'Grok', conversations: [] },
+        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+        antigravity: { id: 'antigravity', label: 'Antigravity', conversations: [] },
+      },
+    }],
+    boundSessions: [{
+      id: 'session-retry',
+      provider: 'codex',
+      projectSlug: 'alpha',
+      conversationRef: 'retrying-chat',
+      status: 'bound',
+      shouldRestore: true,
+      title: 'Retrying job',
+      startedAt: '2026-12-16T03:00:00.000Z',
+      updatedAt: '2026-12-16T04:00:00.000Z',
+      lastResponseAt: '2026-12-16T03:30:00.000Z',
+      isWorking: false,
+      runFailure: {
+        turnId: 'turn-1',
+        failedAt: '2026-12-16T04:00:00.000Z',
+        code: 'network',
+        message: 'Temporary error',
+        attempts: 1,
+        maxAttempts: 3,
+        status: 'retrying',
+      },
+    }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Sidebar
+          tree={tree} open workMode activeOnly={false} onToggleActiveOnly={() => {}} recentActivitySortEnabled={false} manualProjectOrder={[]}
+          onClose={() => {}} onToggleWorkMode={() => {}} onNewConversation={() => {}} onStartConversation={async () => true}
+          onToggleRecentActivity={async () => {}} onReorderProjects={async () => {}}
+          onRenameProject={async () => true} onRebindConversation={async () => true}
+          onRenameConversation={async () => true} updatingUiPreferences={false}
+          onCloseConversation={async () => true} onRefresh={() => {}} refreshing={false}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const dot = container.querySelector('a span.rounded-full');
+  expect(dot?.getAttribute('title')).toContain('Retrying after provider error');
+  expect(dot?.getAttribute('title')).not.toContain('Ready for you');
+});

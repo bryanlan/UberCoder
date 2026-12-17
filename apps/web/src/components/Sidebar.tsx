@@ -357,9 +357,9 @@ function ConversationLink({
         )}
       >
         <span
-          className={clsx('h-2.5 w-2.5 rounded-full', indicatorClassName)}
+          className={clsx('h-2.5 w-2.5 shrink-0 rounded-full', indicatorClassName)}
           title={[
-            !isBound ? 'History' : restoreError ? 'Restore failed · select to retry' : isWorking ? 'AI is thinking' : runFailure && runFailure.status !== 'retrying' ? 'Provider stopped · review failure' : lastResponseAt ? `Ready for you · response ${formatRelativeAge(lastResponseAt, nowMs)}` : 'No completed response yet',
+            !isBound ? 'History' : restoreError ? 'Restore failed · select to retry' : isWorking ? 'AI is thinking' : runFailure ? (runFailure.status === 'retrying' ? 'Retrying after provider error' : runFailure.status === 'scheduled' ? 'Retry scheduled after provider error' : 'Provider stopped · review failure') : lastResponseAt ? `Ready for you · response ${formatRelativeAge(lastResponseAt, nowMs)}` : 'No completed response yet',
             pressureSuspendedAt ? 'Suspended to free memory · select to resume' : manualSuspendedAt ? 'Suspended · select to resume' : idleSuspendedAt ? 'Asleep after extended idle · select to resume' : undefined,
             `Last activity: ${formatRelativeAge(lastInteractionAt, nowMs)}`,
             autoTrackedAt ? `Auto-tracked: ${formatRelativeAge(autoTrackedAt, nowMs)}` : undefined,
@@ -371,12 +371,16 @@ function ConversationLink({
         <div className="min-w-0 flex-1">
           <TitleTooltip text={title} className="line-clamp-1 min-w-0" />
           <div className="mobile-chat-preview mt-0.5 hidden truncate text-xs text-slate-500">{excerpt || (restoreError ? 'Restore failed · select to retry' : suspended ? 'Select to resume' : !isBound ? 'History' : runFailure ? 'Check session status' : isWorking ? 'Working' : 'Ready')}</div>
+          {(launcherName || restoreError || suspended || runFailure) && (
+            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+              {launcherName && <span className="hidden shrink-0 text-[10px] text-sky-300 md:inline" title={`Launched by ${launcherName} under Bryan's standing grants`}>Launched by {launcherName.slice(0, 24)}</span>}
+              {restoreError ? <span className="shrink-0 rounded bg-rose-500/15 px-1.5 text-xs text-rose-200">Restore failed</span> : suspended && <span className="shrink-0 rounded bg-slate-700/70 px-1.5 text-xs text-slate-200">Suspended</span>}
+              {runFailure && <span className="shrink-0 rounded bg-amber-400/15 px-1.5 text-xs text-amber-200" title={runFailure.message}>
+                {runFailure.status === 'scheduled' ? 'Retry scheduled' : runFailure.status === 'retrying' ? 'Retrying' : 'Stopped'}
+              </span>}
+            </div>
+          )}
         </div>
-        {launcherName && <span className="hidden shrink-0 text-[10px] text-sky-300 md:inline" title={`Launched by ${launcherName} under Bryan's standing grants`}>Launched by {launcherName.slice(0, 24)}</span>}
-        {restoreError ? <span className="shrink-0 rounded bg-rose-500/15 px-1.5 text-xs text-rose-200">Restore failed</span> : suspended && <span className="shrink-0 rounded bg-slate-700/70 px-1.5 text-xs text-slate-200">Suspended</span>}
-        {runFailure && <span className="shrink-0 rounded bg-amber-400/15 px-1.5 text-xs text-amber-200" title={runFailure.message}>
-          {runFailure.status === 'scheduled' ? 'Retry scheduled' : runFailure.status === 'retrying' ? 'Retrying' : 'Stopped'}
-        </span>}
       </Link>
       <div className="relative">
         <button
@@ -941,7 +945,7 @@ export function Sidebar({
 }: SidebarProps) {
   const isMobile = useMediaQuery(MOBILE_LAYOUT_QUERY);
   const nowMs = useNowMs();
-  const [mobileProjectFilter, setMobileProjectFilter] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
   const [mobileChatsPerProject, setMobileChatsPerProject] = useState(20);
   const [newChatMode, setNewChatMode] = useState(false);
   useEffect(() => {
@@ -989,6 +993,16 @@ export function Sidebar({
     setSearchQuery(value);
   }
 
+  const projectOptions = tree?.projects ?? [];
+  const effectiveProjectFilter = projectOptions.some((project) => project.slug === projectFilter)
+    ? projectFilter
+    : '';
+  useEffect(() => {
+    if (tree && projectFilter && !tree.projects.some((project) => project.slug === projectFilter)) {
+      setProjectFilter('');
+    }
+  }, [tree, projectFilter]);
+
   const visibleProjects = useMemo(() => {
     const projects = deriveSidebarProjects({
       tree,
@@ -999,16 +1013,18 @@ export function Sidebar({
       recentActivity,
       nowMs,
     });
-    if (!isMobile || workMode) return projects;
-    return projects
-      .filter(project => !mobileProjectFilter || project.slug === mobileProjectFilter)
-      .map(project => ({
-        ...project,
-        combinedConversations: [...project.combinedConversations]
-          .sort((a, b) => b.activityTimestamp.localeCompare(a.activityTimestamp))
-          .slice(0, mobileChatsPerProject),
-      }));
-  }, [manualProjectOrder, recentActivitySortEnabled, tree, workMode, isMobile, mobileProjectFilter, mobileChatsPerProject, activeOnly, recentActivity, nowMs]);
+    if (workMode) return projects;
+    const filteredProjects = effectiveProjectFilter
+      ? projects.filter(project => project.slug === effectiveProjectFilter)
+      : projects;
+    if (!isMobile) return filteredProjects;
+    return filteredProjects.map(project => ({
+      ...project,
+      combinedConversations: [...project.combinedConversations]
+        .sort((a, b) => b.activityTimestamp.localeCompare(a.activityTimestamp))
+        .slice(0, mobileChatsPerProject),
+    }));
+  }, [manualProjectOrder, recentActivitySortEnabled, tree, workMode, isMobile, effectiveProjectFilter, mobileChatsPerProject, activeOnly, recentActivity, nowMs]);
 
   function handleProjectDrop(targetSlug: string): void {
     if (!draggingProjectSlug || draggingProjectSlug === targetSlug) {
@@ -1054,7 +1070,7 @@ export function Sidebar({
               type="button"
               onClick={onToggleWorkMode}
               aria-pressed={workMode}
-              title="Show chats with purple, amber, yellow, green, or red status"
+              title="Show active, errored, or stopped work chats"
               className={clsx(
                 isMobile && 'min-h-11',
                 'rounded-full border px-3 py-1.5 text-xs font-medium transition',
@@ -1129,31 +1145,36 @@ export function Sidebar({
               ) : null}
             </div>
           </div>
-          {isMobile && !workMode && !newChatMode && !showingSubmittedSearchResults && (
-            <div className="grid grid-cols-2 gap-3 border-b border-slate-800 px-4 py-3">
+          {!workMode && (!isMobile || !newChatMode) && !showingSubmittedSearchResults && (
+            <div className={clsx('grid gap-3 border-b border-slate-800 px-4 py-3', isMobile ? 'grid-cols-2' : 'grid-cols-1')}>
               <label className="min-w-0 text-xs text-slate-400">
                 Project
                 <select
-                  value={mobileProjectFilter}
-                  onChange={event => setMobileProjectFilter(event.target.value)}
-                  className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-700 bg-slate-900 px-2 text-base text-slate-100"
+                  value={effectiveProjectFilter}
+                  onChange={event => setProjectFilter(event.target.value)}
+                  className={clsx(
+                    'mt-1 w-full min-w-0 rounded-xl border border-slate-700 bg-slate-900 px-2 text-slate-100',
+                    isMobile ? 'min-h-11 text-base' : 'h-9 text-sm',
+                  )}
                 >
                   <option value="">All projects</option>
-                  {(tree?.projects ?? []).map(project => (
+                  {projectOptions.map(project => (
                     <option key={project.slug} value={project.slug}>{project.displayName}</option>
                   ))}
                 </select>
               </label>
-              <label className="min-w-0 text-xs text-slate-400">
-                Chats per project
-                <select
-                  value={mobileChatsPerProject}
-                  onChange={event => setMobileChatsPerProject(Number(event.target.value))}
-                  className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-700 bg-slate-900 px-2 text-base text-slate-100"
-                >
-                  {[5, 20, 50].map(limit => <option key={limit} value={limit}>{limit}</option>)}
-                </select>
-              </label>
+              {isMobile && (
+                <label className="min-w-0 text-xs text-slate-400">
+                  Chats per project
+                  <select
+                    value={mobileChatsPerProject}
+                    onChange={event => setMobileChatsPerProject(Number(event.target.value))}
+                    className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-700 bg-slate-900 px-2 text-base text-slate-100"
+                  >
+                    {[5, 20, 50].map(limit => <option key={limit} value={limit}>{limit}</option>)}
+                  </select>
+                </label>
+              )}
             </div>
           )}
           <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
@@ -1192,7 +1213,7 @@ export function Sidebar({
                 onRenameProject={onRenameProject}
                 renamingProject={renamingProjectKey === project.slug}
                 onClose={onClose}
-                manualOrderingEnabled={!isMobile && !recentActivitySortEnabled}
+                manualOrderingEnabled={!isMobile && !recentActivitySortEnabled && (workMode || !effectiveProjectFilter)}
                 isDragTarget={dragOverProjectSlug === project.slug}
                 onDragStartProject={setDraggingProjectSlug}
                 onDragOverProject={(event, projectSlug) => {
