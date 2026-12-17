@@ -2728,7 +2728,7 @@ describe('conversation routes', () => {
 
     it('starts a Grok chat with the Auto profile, like the other providers', async () => {
       await withDb(async (db, tempDir) => {
-        const bindConversation = vi.fn(async (_input: object) => ({ id: 'session-grok', provider: 'grok' }));
+        const bindConversation = vi.fn(async (input: { conversationRef: string }) => ({ id: 'session-grok', provider: 'grok', conversationRef: input.conversationRef }));
         const app = await buildBindApp({
           db, tempDir, sessions: { bindConversation, getSessionById: vi.fn() }, structuredProviders: ['grok'],
         });
@@ -2770,13 +2770,13 @@ describe('conversation routes', () => {
 
       it('routes the prompt, creates the chat on the chosen provider and returns the session, the ref and the provider', async () => {
         await withDb(async (db, tempDir) => {
-          const bindConversation = vi.fn(async (input: { provider: { id: string } }) => ({ id: 'session-1', provider: input.provider.id }));
+          const bindConversation = vi.fn(async (input: { provider: { id: string }; conversationRef: string }) => ({ id: 'session-1', provider: input.provider.id, conversationRef: 'grok-thread-1' }));
           const route = vi.fn(async () => ({ ok: true, provider: 'grok', decision: { source: 'router', decidedAt: 'now', model: 'grok-4.7', label: 'Grok 4.7', effort: 'high', launchName: 'grok-4.7' } }));
           const app = await buildBindApp({ db, tempDir, sessions: sessionsFor(bindConversation), structuredProviders: ['codex', 'grok'], start: startOptions(route) });
           try {
             const response = await app.inject({ method: 'POST', url: '/api/conversations/demo/start', payload: { prompt: '  review the router  ' } });
             expect(response.statusCode).toBe(200);
-            expect(response.json()).toMatchObject({ session: { id: 'session-1' }, provider: 'grok', conversationRef: expect.stringMatching(/^pending:/) });
+            expect(response.json()).toMatchObject({ session: { id: 'session-1', conversationRef: 'grok-thread-1' }, provider: 'grok', conversationRef: 'grok-thread-1' });
             expect(response.json().warning).toBeUndefined();
             expect(route).toHaveBeenCalledWith(undefined, 'review the router', expect.any(Object));
             expect(bindConversation).toHaveBeenCalledWith(expect.objectContaining({
@@ -2876,7 +2876,7 @@ describe('conversation routes', () => {
       });
     });
 
-    it('writes the pending alias before the bind and keeps an alias the session manager adopted intact', async () => {
+    it('writes the pending alias before the bind, keeps the adopted alias intact, and returns the adopted native ref', async () => {
       await withDb(async (db, tempDir) => {
         let pendingSeenDuringBind: ConversationSummary | undefined;
         const bindConversation = vi.fn(async (input: { conversationRef: string }) => {
@@ -2895,11 +2895,14 @@ describe('conversation routes', () => {
           expect(response.statusCode).toBe(200);
           const body = response.json() as { session: BoundSession; conversationRef: string };
           expect(body.session.id).toBe('session-structured');
-          expect(body.conversationRef).toMatch(/^pending:/);
-          expect(bindConversation).toHaveBeenCalledWith(expect.objectContaining({ kind: 'pending', conversationRef: body.conversationRef }));
+          expect(body.conversationRef).toBe('thread-1');
+          const pendingRef = bindConversation.mock.calls[0]![0].conversationRef;
+          expect(pendingRef).toMatch(/^pending:/);
+          expect(bindConversation).toHaveBeenCalledWith(expect.objectContaining({ kind: 'pending', conversationRef: pendingRef }));
           expect(bindConversation.mock.calls[0]![0]).not.toHaveProperty('transport');
-          expect(pendingSeenDuringBind).toMatchObject({ ref: body.conversationRef, isBound: false });
-          expect(db.pendingConversations.get(body.conversationRef)).toMatchObject({ isBound: false, rawMetadata: { adoptedConversationRef: 'thread-1' } });
+          expect(pendingSeenDuringBind).toMatchObject({ ref: pendingRef, isBound: false });
+          expect(db.pendingConversations.get(pendingRef)).toMatchObject({ isBound: false, rawMetadata: { adoptedConversationRef: 'thread-1' } });
+          expect(db.pendingConversations.getByAdoptedRef('demo', 'codex', 'thread-1')?.ref).toBe(pendingRef);
         } finally {
           await app.close();
         }

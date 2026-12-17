@@ -1,7 +1,12 @@
-import type { BoundSession, ConversationSummary } from '@agent-console/shared';
+import type { BoundSession, TreeBoundSession, TreeConversation } from '@agent-console/shared';
+
+type SessionTimestampSource = Pick<
+  BoundSession,
+  'startedAt' | 'lastActivityAt' | 'lastOutputAt' | 'lastCompletedAt'
+>;
 
 export function getBoundSessionConversationUpdatedAt(
-  session: BoundSession,
+  session: SessionTimestampSource,
   transcriptUpdatedAt?: string,
   fallbackUpdatedAt?: string,
 ): string {
@@ -19,7 +24,12 @@ export function getBoundSessionConversationUpdatedAt(
     ?? (fallbackUpdatedAt && Number.isFinite(Date.parse(fallbackUpdatedAt)) ? fallbackUpdatedAt : session.startedAt);
 }
 
-export function buildSyntheticConversationFromSession(session: BoundSession): ConversationSummary {
+export function buildSyntheticConversationFromSession(
+  session: Pick<
+    TreeBoundSession,
+    'id' | 'provider' | 'projectSlug' | 'conversationRef' | 'title' | 'startedAt' | 'lastActivityAt' | 'lastOutputAt' | 'lastCompletedAt'
+  >,
+): TreeConversation {
   return {
     ref: session.conversationRef,
     kind: session.conversationRef.startsWith('pending:') ? 'pending' : 'history',

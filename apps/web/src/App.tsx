@@ -35,6 +35,8 @@ import {
 import { applySessionEvent } from './features/realtime/apply-session-event';
 import { selectConsoleRoute, type ConsoleRouteKind, type ConsoleRouteSelection } from './features/navigation/route-selection';
 import { useRealtimeConnection } from './features/realtime/connection';
+import { useTreeRefresh } from './features/realtime/useTreeRefresh';
+import { useProjectHistory } from './features/navigation/useProjectHistory';
 import {
   applySessionUpdateToTimeline,
   applySessionUpdateToTree,
@@ -131,11 +133,37 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
   const realtimeDegraded = Boolean(eventError);
 
   const authQuery = useQuery({ queryKey: ['auth'], queryFn: api.authState, retry: false });
+  const {
+    tabVisible,
+    scheduleTreeRefresh,
+    recordLiveEvent,
+    fetchTreeWithReplay,
+  } = useTreeRefresh({
+    authenticated: authQuery.data?.authenticated,
+    queryClient,
+  });
   const treeQuery = useQuery({
     queryKey: ['tree'],
-    queryFn: api.tree,
+    queryFn: ({ signal }) => fetchTreeWithReplay(signal),
     enabled: authQuery.data?.authenticated,
-    refetchInterval: authQuery.data?.authenticated && realtimeDegraded ? 5000 : false,
+    refetchOnWindowFocus: false,
+    refetchInterval: authQuery.data?.authenticated && realtimeDegraded && tabVisible ? 5000 : false,
+  });
+  const reconcileTreeNow = useCallback(async (): Promise<TreeResponse | undefined> => {
+    await queryClient.refetchQueries({ queryKey: ['tree'], exact: true });
+    return queryClient.getQueryData<TreeResponse>(['tree']);
+  }, [queryClient]);
+  const {
+    mergedTree,
+    getProjectHistoryState,
+    getProviderHistoryState,
+    loadOlderForProject,
+    loadOlderForProvider,
+    applyRenameToLoadedHistory,
+  } = useProjectHistory({
+    tree: treeQuery.data,
+    queryClient,
+    onReconcileTree: reconcileTreeNow,
   });
   const uiPreferencesQuery = useQuery({
     queryKey: ['ui-preferences'],
@@ -403,6 +431,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
 
   const handleRealtimeEvent = useCallback((parsed: SessionEvent) => {
     setEventError(undefined);
+    recordLiveEvent(parsed);
     applySessionEvent(parsed, {
       queryClient,
       selectedProjectSlug,
@@ -412,23 +441,31 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
       timelineBoundSessionId: timeline?.boundSession?.id,
       appendMessageToConversationCache,
       scheduleTimelineMessageRefresh,
+      scheduleTreeRefresh,
     });
   }, [
     appendMessageToConversationCache,
     queryClient,
+    recordLiveEvent,
     routeSelection.conversationRouteActive,
     scheduleTimelineMessageRefresh,
+    scheduleTreeRefresh,
     selectedConversationRef,
     selectedProjectSlug,
     selectedProvider,
     timeline?.boundSession?.id,
   ]);
 
+  const handleRealtimeReconnect = useCallback(() => {
+    scheduleTreeRefresh({ immediate: true });
+  }, [scheduleTreeRefresh]);
+
   useRealtimeConnection({
     authenticated: authQuery.data?.authenticated,
     onEvent: handleRealtimeEvent,
     onParseError: setEventError,
     onConnectionError: setEventError,
+    onReconnect: handleRealtimeReconnect,
   });
 
   function describeError(error: unknown, fallback: string): string {
@@ -462,7 +499,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
     ),
     onSuccess: () => {
       setActionError(undefined);
-      queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh({ immediate: true });
       invalidateConversationData(queryClient, selectedProjectSlug, selectedProvider, selectedConversationRef);
     },
   });
@@ -472,7 +509,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
       api.bindConversation(projectSlug, provider, conversationRef, authQuery.data?.csrfToken, { force: true }),
     onSuccess: (_result, variables) => {
       setActionError(undefined);
-      queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh({ immediate: true });
       invalidateConversationData(queryClient, variables.projectSlug, variables.provider, variables.conversationRef);
       navigate(`/projects/${encodeURIComponent(variables.projectSlug)}/${variables.provider}/${encodeURIComponent(variables.conversationRef)}`);
       closeSidebarIfMobile();
@@ -482,19 +519,29 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
     },
   });
 
-  // A conversation the server just created: refresh the tree, open it, and tuck the sidebar away on a small screen.
-  function openCreatedConversation(projectSlug: string, provider: ProviderId, conversationRef: string): void {
+  // A conversation the server just created: install its live session into the tree, open it directly on its
+  // adopted identity (avoiding a pending redirect), and schedule coalesced reconciliation.
+  function openCreatedConversation(
+    projectSlug: string,
+    provider: ProviderId,
+    conversationRef: string,
+    session?: BoundSession,
+  ): void {
     setActionError(undefined);
-    queryClient.invalidateQueries({ queryKey: ['tree'] });
-    navigate(`/projects/${encodeURIComponent(projectSlug)}/${provider}/${encodeURIComponent(conversationRef)}`);
+    const resolvedRef = session?.conversationRef || conversationRef;
+    if (session) {
+      queryClient.setQueryData<TreeResponse | undefined>(['tree'], (current) => applySessionUpdateToTree(current, session));
+    }
+    navigate(`/projects/${encodeURIComponent(projectSlug)}/${provider}/${encodeURIComponent(resolvedRef)}`);
     closeSidebarIfMobile();
+    scheduleTreeRefresh({ immediate: true });
   }
 
   const bindNewMutation = useMutation({
     mutationFn: ({ projectSlug, provider }: { projectSlug: string; provider: ProviderId }) =>
       api.bindNewConversation(projectSlug, provider, authQuery.data?.csrfToken),
-    onSuccess: ({ conversationRef }, variables) => {
-      openCreatedConversation(variables.projectSlug, variables.provider, conversationRef);
+    onSuccess: ({ conversationRef, session }, variables) => {
+      openCreatedConversation(variables.projectSlug, variables.provider, conversationRef, session);
     },
     onSettled: () => {
       setCreatingConversationKey(undefined);
@@ -504,9 +551,9 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
   const startMutation = useMutation({
     mutationFn: ({ projectSlug, prompt, level }: { projectSlug: string; prompt: string; level?: FixedModelProfileKey }) =>
       api.startConversation(projectSlug, { prompt, ...(level ? { level } : {}) }, authQuery.data?.csrfToken),
-    onSuccess: ({ provider, conversationRef, warning }, variables) => {
+    onSuccess: ({ provider, conversationRef, session, warning }, variables) => {
       setStartWarning(warning);
-      openCreatedConversation(variables.projectSlug, provider, conversationRef);
+      openCreatedConversation(variables.projectSlug, provider, conversationRef, session);
     },
     onSettled: () => {
       setCreatingConversationKey(undefined);
@@ -550,7 +597,8 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
           (current) => current ? { ...current, conversation: { ...current.conversation, title: conversation.title } } : current,
         );
       }
-      queryClient.invalidateQueries({ queryKey: ['tree'] });
+      applyRenameToLoadedHistory(variables.projectSlug, variables.provider, conversation.ref, conversation.title);
+      scheduleTreeRefresh({ immediate: true });
       invalidateConversationData(queryClient, variables.projectSlug, variables.provider, variables.conversationRef);
     },
     onSettled: () => {
@@ -587,7 +635,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
           )),
         };
       });
-      queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh({ immediate: true });
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
     onSettled: () => {
@@ -609,7 +657,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
       api.releaseSession(sessionId, authQuery.data?.csrfToken),
     onSuccess: (_result, variables) => {
       setActionError(undefined);
-      queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh({ immediate: true });
       invalidateConversationData(queryClient, variables.projectSlug, variables.provider, variables.conversationRef);
     },
   });
@@ -619,7 +667,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
     onSuccess: () => {
       setActionError(undefined);
       navigate('/');
-      queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh({ immediate: true });
     },
   });
 
@@ -631,7 +679,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
     },
   });
 
-  const project = useMemo(() => treeQuery.data?.projects.find((item) => item.slug === selectedProjectSlug), [selectedProjectSlug, treeQuery.data?.projects]);
+  const project = useMemo(() => mergedTree?.projects.find((item) => item.slug === selectedProjectSlug), [selectedProjectSlug, mergedTree?.projects]);
   const uiPreferences = uiPreferencesQuery.data ?? defaultUiPreferences;
 
   async function handleRefresh(): Promise<void> {
@@ -791,7 +839,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
     try {
       const response = await api.setSessionModelProfile(sessionId, profile, authQuery.data?.csrfToken);
       applyUpdatedSessionToSelection(sessionId, response.session);
-      void queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh();
       return true;
     } catch (error) {
       setActionError(describeError(error, 'Could not change the session model profile.'));
@@ -804,7 +852,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
     try {
       const response = await api.cancelSessionModelProfileRequest(sessionId, requestId, authQuery.data?.csrfToken);
       applyUpdatedSessionToSelection(sessionId, response.session);
-      void queryClient.invalidateQueries({ queryKey: ['tree'] });
+      scheduleTreeRefresh();
       return true;
     } catch (error) {
       setActionError(describeError(error, 'Could not cancel the queued model profile.'));
@@ -940,7 +988,7 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
   return (
     <div onKeyDown={event => { if (event.key === 'Escape' && mobileMoreOpen) { event.stopPropagation(); setMobileMoreOpen(false); } }} data-testid="console-shell" className="fixed inset-0 flex h-[100dvh] overflow-hidden bg-slate-950" style={isMobile ? { height: `${mobileViewport.height}px`, top: `${mobileViewport.top}px`, bottom: 'auto' } : undefined}>
       <Sidebar
-        tree={treeQuery.data}
+        tree={mergedTree}
         open={isMobile ? mobileNavOpen : navOpen}
         onClose={closeSidebarIfMobile}
         workMode={workMode}
@@ -966,6 +1014,8 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
         updatingUiPreferences={updateUiPreferencesMutation.isPending}
         onRefresh={handleRefresh}
         refreshing={refreshMutation.isPending}
+        getProjectHistoryState={getProjectHistoryState}
+        onLoadOlderProjectHistory={loadOlderForProject}
       />
       <div inert={isMobile && mobileNavOpen} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         {isMobile && <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-950 px-3" data-testid="mobile-header">
@@ -1132,9 +1182,11 @@ function AppShell({ routeSelection }: { routeSelection: ConsoleRouteSelection })
           ) : (
             <ConversationPane
               csrfToken={authQuery.data?.csrfToken}
-              projects={treeQuery.data?.projects}
+              projects={mergedTree?.projects}
               project={project}
               selectedProvider={selectedProvider}
+              providerHistoryState={project && selectedProvider ? getProviderHistoryState(project.slug, selectedProvider) : undefined}
+              onLoadOlderProviderHistory={loadOlderForProvider}
               timeline={timeline}
               liveMode={liveMode}
               resumeError={resumeError}

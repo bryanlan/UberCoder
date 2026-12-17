@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { PROVIDERS, type AutoRoute, type BoundSession, type ModelProfileKey, type ModelProfileRequest, type ProviderId } from '@agent-console/shared';
+import { PROVIDERS, type AutoRoute, type BoundSession, type ModelProfileKey, type ModelProfileRequest, type ProviderId, type TreeBoundSession } from '@agent-console/shared';
 import type { AgentLaunchMark } from '../../lib/agent-controlled.js';
 import { boolAsInt, numberOrUndefined, optionalString, type SqliteRow } from '../utils.js';
 import { InputQueue } from '../../sessions/input-queue.js';
@@ -23,7 +23,10 @@ function nextUpdatedAt(current: string, candidate: string): string {
 const TMUX_SESSION_NAME_PLACEHOLDER = 'structured:';
 
 export class BoundSessionsRepo {
-  constructor(private readonly sqlite: Database.Database) {}
+  constructor(
+    private readonly sqlite: Database.Database,
+    private readonly onMutation?: () => void,
+  ) {}
 
   private mapRow(row: SqliteRow): BoundSession {
     const session = mapBoundSessionRow(row);
@@ -135,6 +138,7 @@ export class BoundSessionsRepo {
       }
     });
     tx();
+    this.onMutation?.();
   }
 
   /**
@@ -169,6 +173,7 @@ export class BoundSessionsRepo {
   // Independently owned state: ordinary screen/status upserts must not overwrite it.
   setLaunchContext(id: string, context: BoundSession['launchContext']): void {
     this.sqlite.prepare('update bound_sessions set launch_context_json=? where id=?').run(context ? JSON.stringify(context) : null, id);
+    this.onMutation?.();
   }
 
   // Independently owned state: ordinary screen/status upserts must not overwrite it.
@@ -177,6 +182,7 @@ export class BoundSessionsRepo {
     if (!current) return undefined;
     this.sqlite.prepare('update bound_sessions set auto_route_json = ?, updated_at = ? where id = ?')
       .run(route ? JSON.stringify(route) : null, nextUpdatedAt(current.updatedAt, updatedAt), id);
+    this.onMutation?.();
     return this.getById(id);
   }
 
@@ -186,11 +192,12 @@ export class BoundSessionsRepo {
     if (!current) return;
     this.sqlite.prepare('update bound_sessions set run_failure_json = ?, updated_at = ? where id = ?')
       .run(failure ? JSON.stringify(failure) : null, nextUpdatedAt(current.updatedAt, new Date().toISOString()), id);
+    this.onMutation?.();
   }
 
   // Suspension is independently owned: status and screen refreshes must not clear it.
   setManualSuspendedAt(id: string, suspendedAt: string | undefined): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(id);
       if (!current) return undefined;
       this.sqlite.prepare(`
@@ -203,11 +210,13 @@ export class BoundSessionsRepo {
       `).run(suspendedAt ?? null, suspendedAt ?? null, suspendedAt ?? null, nextUpdatedAt(current.updatedAt, new Date().toISOString()), id);
       return this.getById(id);
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   // Idle sleep is durable and does not change activity or response recency.
   setIdleSuspendedAt(id: string, suspendedAt: string | undefined): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(id);
       if (!current) return undefined;
       this.sqlite.prepare(`
@@ -220,11 +229,13 @@ export class BoundSessionsRepo {
       `).run(suspendedAt ?? null, suspendedAt ?? null, suspendedAt ?? null, nextUpdatedAt(current.updatedAt, new Date().toISOString()), id);
       return this.getById(id);
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   // Pressure suspension is independently owned so ordinary status updates cannot restore it.
   setPressureSuspendedAt(id: string, suspendedAt: string | undefined): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(id);
       if (!current) return undefined;
       this.sqlite.prepare(`
@@ -237,6 +248,8 @@ export class BoundSessionsRepo {
       `).run(suspendedAt ?? null, suspendedAt ?? null, suspendedAt ?? null, nextUpdatedAt(current.updatedAt, new Date().toISOString()), id);
       return this.getById(id);
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   /** Restorable rows an earlier build left on the tmux transport, with the hidden tmux session each one ran in. */
@@ -255,7 +268,7 @@ export class BoundSessionsRepo {
    * the transport: undefined when the row is gone or is not a tmux row. An existing sleep marker keeps its time.
    */
   convertTmuxRow(id: string, change: { idleSuspendedAt?: string; updatedAt: string }): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(id);
       if (!current) return undefined;
       const changed = this.sqlite.prepare(`
@@ -271,11 +284,13 @@ export class BoundSessionsRepo {
       `).run(`${TMUX_SESSION_NAME_PLACEHOLDER}${id}`, change.idleSuspendedAt ?? null, nextUpdatedAt(current.updatedAt, change.updatedAt), id).changes;
       return changed ? this.getById(id) : undefined;
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   // Independently owned state: ordinary screen/status upserts must not overwrite it.
   replaceModelProfileRequest(id: string, request: ModelProfileRequest | undefined, updatedAt: string): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(id);
       if (!current) return undefined;
       this.sqlite.prepare(`
@@ -285,6 +300,8 @@ export class BoundSessionsRepo {
       `).run(request ? JSON.stringify(request) : null, nextUpdatedAt(current.updatedAt, updatedAt), id);
       return this.getById(id);
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   compareAndSetModelProfileRequest(input: {
@@ -294,7 +311,7 @@ export class BoundSessionsRepo {
     next: ModelProfileRequest | undefined;
     updatedAt: string;
   }): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(input.id);
       if (current?.modelProfileRequest?.requestId !== input.requestId
         || current.modelProfileRequest.state !== input.expectedState) {
@@ -307,6 +324,8 @@ export class BoundSessionsRepo {
       `).run(input.next ? JSON.stringify(input.next) : null, nextUpdatedAt(current.updatedAt, input.updatedAt), input.id);
       return this.getById(input.id);
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   completeModelProfileRequest(input: {
@@ -315,7 +334,7 @@ export class BoundSessionsRepo {
     profile: ModelProfileKey;
     updatedAt: string;
   }): BoundSession | undefined {
-    return this.sqlite.transaction(() => {
+    const updated = this.sqlite.transaction(() => {
       const current = this.getById(input.id);
       if (current?.modelProfileRequest?.requestId !== input.requestId
         || current.modelProfileRequest.state !== 'applying'
@@ -335,6 +354,8 @@ export class BoundSessionsRepo {
       );
       return this.getById(input.id);
     })();
+    if (updated) this.onMutation?.();
+    return updated;
   }
 
   list(): BoundSession[] {
@@ -403,6 +424,52 @@ export class BoundSessionsRepo {
     return rows.map(row => this.mapRow(row));
   }
 
+  /**
+   * Lightweight session projection for GET /api/projects/tree: shares the exact visibility and latest-binding
+   * SQL with listTreeVisible(), while skipping per-row InputQueue/meta lookups and non-tree columns.
+   */
+  listTreeSummaries(): TreeBoundSession[] {
+    const rows = this.sqlite.prepare(`
+      select
+        bs.id,
+        bs.provider,
+        bs.project_slug,
+        bs.conversation_ref,
+        bs.status,
+        bs.title,
+        bs.should_restore,
+        bs.started_at,
+        bs.updated_at,
+        bs.last_activity_at,
+        bs.last_output_at,
+        bs.last_completed_at,
+        bs.last_response_at,
+        bs.auto_tracked_at,
+        bs.manual_suspended_at,
+        bs.pressure_suspended_at,
+        bs.idle_suspended_at,
+        bs.is_working,
+        bs.run_failure_json,
+        bs.launch_context_json
+      from bound_sessions bs
+      where ${treeVisibleBoundSessionSql('bs')}
+        and not exists (
+          select 1
+          from bound_sessions newer
+          where newer.project_slug = bs.project_slug
+            and newer.provider = bs.provider
+            and newer.conversation_ref = bs.conversation_ref
+            and ${treeVisibleBoundSessionSql('newer')}
+            and (
+              newer.updated_at > bs.updated_at
+              or (newer.updated_at = bs.updated_at and newer.id > bs.id)
+            )
+        )
+      order by bs.updated_at desc
+    `).all() as SqliteRow[];
+    return rows.map(mapTreeBoundSessionRow);
+  }
+
   getById(id: string): BoundSession | undefined {
     const row = this.sqlite.prepare(`select * from bound_sessions where id = ?`).get(id) as SqliteRow | undefined;
     return row ? this.mapRow(row) : undefined;
@@ -438,6 +505,7 @@ export class BoundSessionsRepo {
 
   delete(id: string): void {
     this.sqlite.prepare(`delete from bound_sessions where id = ?`).run(id);
+    this.onMutation?.();
   }
 }
 
@@ -448,6 +516,42 @@ function profileColumn(provider: BoundSession['provider']): 'codex_profile' | 'c
   if (provider === 'vibe') return 'vibe_profile';
   if (provider === 'antigravity') return 'antigravity_profile';
   return 'claude_profile';
+}
+
+function mapTreeBoundSessionRow(row: SqliteRow): TreeBoundSession {
+  const title = optionalString(row.title);
+  const lastActivityAt = optionalString(row.last_activity_at);
+  const lastOutputAt = optionalString(row.last_output_at);
+  const lastCompletedAt = optionalString(row.last_completed_at);
+  const lastResponseAt = optionalString(row.last_response_at);
+  const autoTrackedAt = optionalString(row.auto_tracked_at);
+  const manualSuspendedAt = optionalString(row.manual_suspended_at);
+  const pressureSuspendedAt = optionalString(row.pressure_suspended_at);
+  const idleSuspendedAt = optionalString(row.idle_suspended_at);
+  const runFailure = row.run_failure_json ? JSON.parse(String(row.run_failure_json)) as BoundSession['runFailure'] : undefined;
+  const launchContext = typeof row.launch_context_json === 'string' ? JSON.parse(row.launch_context_json) as BoundSession['launchContext'] : undefined;
+  return {
+    id: String(row.id),
+    provider: String(row.provider) as TreeBoundSession['provider'],
+    projectSlug: String(row.project_slug),
+    conversationRef: String(row.conversation_ref),
+    status: String(row.status) as TreeBoundSession['status'],
+    ...(title !== undefined ? { title } : {}),
+    shouldRestore: Boolean(row.should_restore),
+    startedAt: String(row.started_at),
+    updatedAt: String(row.updated_at),
+    ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
+    ...(lastOutputAt !== undefined ? { lastOutputAt } : {}),
+    ...(lastCompletedAt !== undefined ? { lastCompletedAt } : {}),
+    ...(lastResponseAt !== undefined ? { lastResponseAt } : {}),
+    ...(autoTrackedAt !== undefined ? { autoTrackedAt } : {}),
+    ...(manualSuspendedAt !== undefined ? { manualSuspendedAt } : {}),
+    ...(pressureSuspendedAt !== undefined ? { pressureSuspendedAt } : {}),
+    ...(idleSuspendedAt !== undefined ? { idleSuspendedAt } : {}),
+    isWorking: Boolean(row.is_working),
+    ...(runFailure !== undefined ? { runFailure } : {}),
+    ...(launchContext !== undefined ? { launchContext } : {}),
+  };
 }
 
 export function mapBoundSessionRow(row: SqliteRow): BoundSession {

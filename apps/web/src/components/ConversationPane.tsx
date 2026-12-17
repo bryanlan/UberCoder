@@ -12,6 +12,7 @@ import { useClipboardImages } from '../features/conversation/useClipboardImages'
 import { CONVERSATION_DRAG_TYPE, formatAgentReference, readConversationDrag } from '../features/conversation/agent-reference';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { ExplorerPane, NavigationCrumbs } from '../features/conversation/ExplorerPane';
+import type { ProviderHistoryViewState } from '../features/navigation/useProjectHistory';
 import { groupTranscriptTurns, shouldShowInMainTranscript, TranscriptDocumentTurn } from '../features/conversation/transcript-turns';
 import { useConversationScrollController } from '../features/conversation/useConversationScrollController';
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '../lib/useMediaQuery';
@@ -917,6 +918,8 @@ interface ConversationPaneProps {
   conversationKey?: string;
   historyPrependVersion: number;
   tailKey?: string;
+  providerHistoryState?: ProviderHistoryViewState;
+  onLoadOlderProviderHistory?: (projectSlug: string, provider: ProviderId) => Promise<void>;
 }
 
 export function ConversationPane({
@@ -953,6 +956,8 @@ export function ConversationPane({
   conversationKey,
   historyPrependVersion,
   tailKey,
+  providerHistoryState,
+  onLoadOlderProviderHistory,
 }: ConversationPaneProps) {
   const isMobile = useMediaQuery(MOBILE_LAYOUT_QUERY);
   const [desktopBridgeOpen, setDesktopBridgeOpen] = useState(true);
@@ -1125,7 +1130,15 @@ export function ConversationPane({
         </div>
       );
     }
-    return <ExplorerPane projects={projects} project={project} selectedProvider={selectedProvider} />;
+    return (
+      <ExplorerPane
+        projects={projects}
+        project={project}
+        selectedProvider={selectedProvider}
+        providerHistoryState={providerHistoryState}
+        onLoadOlderProviderHistory={onLoadOlderProviderHistory}
+      />
+    );
   }
 
   if (!isMobile && workMode && !boundSession) {

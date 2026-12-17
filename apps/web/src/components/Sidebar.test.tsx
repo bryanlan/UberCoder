@@ -898,3 +898,74 @@ it('describes retrying status in the status-dot tooltip instead of Ready for you
   expect(dot?.getAttribute('title')).toContain('Retrying after provider error');
   expect(dot?.getAttribute('title')).not.toContain('Ready for you');
 });
+
+it('shows server total count in Show all and offers Load older when more history exists on desktop', async () => {
+  const user = userEvent.setup();
+  const onLoadOlder = vi.fn(async () => undefined);
+  const tree: TreeResponse = {
+    structuredProviders: ['codex'],
+    boundSessions: [],
+    projects: [{
+      slug: 'alpha',
+      directoryName: 'alpha',
+      displayName: 'Alpha',
+      path: '/srv/alpha',
+      tags: [],
+      allowedLocalhostPorts: [],
+      providers: {
+        codex: {
+          id: 'codex',
+          label: 'Codex',
+          conversations: [
+            { ref: 'c-1', kind: 'history', projectSlug: 'alpha', provider: 'codex', title: 'Chat 1', updatedAt: '2026-12-16T03:00:00.000Z', isBound: false, degraded: false },
+            { ref: 'c-2', kind: 'history', projectSlug: 'alpha', provider: 'codex', title: 'Chat 2', updatedAt: '2026-12-16T02:00:00.000Z', isBound: false, degraded: false },
+            { ref: 'c-3', kind: 'history', projectSlug: 'alpha', provider: 'codex', title: 'Chat 3', updatedAt: '2026-12-16T01:00:00.000Z', isBound: false, degraded: false },
+          ],
+          history: {
+            totalHistoryCount: 120,
+            totalConversationCount: 120,
+            hasMoreHistory: true,
+            nextCursor: 'cursor-1',
+            historyRevision: 'rev-1',
+          },
+        },
+        claude: { id: 'claude', label: 'Claude', conversations: [] },
+        grok: { id: 'grok', label: 'Grok', conversations: [] },
+        vibe: { id: 'vibe', label: 'Mistral Vibe', conversations: [] },
+        antigravity: { id: 'antigravity', label: 'Antigravity', conversations: [] },
+      },
+    }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Sidebar
+          tree={tree} open workMode={false} activeOnly={false} onToggleActiveOnly={() => {}} recentActivitySortEnabled={false} manualProjectOrder={[]}
+          onClose={() => {}} onToggleWorkMode={() => {}} onNewConversation={() => {}} onStartConversation={async () => true}
+          onToggleRecentActivity={async () => {}} onReorderProjects={async () => {}}
+          onRenameProject={async () => true} onRebindConversation={async () => true}
+          onRenameConversation={async () => true} updatingUiPreferences={false}
+          onCloseConversation={async () => true} onRefresh={() => {}} refreshing={false}
+          getProjectHistoryState={() => ({ hasMoreHistory: true, loading: false, loadedCount: 3, totalCount: 120 })}
+          onLoadOlderProjectHistory={onLoadOlder}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  // Collapsed shows 2 per provider and total count from server (120)
+  expect(screen.getByText('Chat 1')).toBeInTheDocument();
+  expect(screen.getByText('Chat 2')).toBeInTheDocument();
+  expect(screen.queryByText('Chat 3')).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: 'Show all (120)' }));
+  expect(screen.getByText('Chat 3')).toBeInTheDocument();
+  expect(screen.getByText('Showing 3 of 120')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Load older' }));
+  expect(onLoadOlder).toHaveBeenCalledWith('alpha');
+
+  // Show less collapses cleanly
+  await user.click(screen.getByRole('button', { name: 'Show less' }));
+  expect(screen.queryByText('Chat 3')).not.toBeInTheDocument();
+});

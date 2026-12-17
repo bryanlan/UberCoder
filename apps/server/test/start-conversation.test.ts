@@ -80,7 +80,8 @@ describe('Provider-neutral Start', () => {
     const started = await start('review the quota pacing code');
 
     expect(wo.routeCalls).toEqual([['route', '--task', 'review the quota pacing code', '--latest-message', 'review the quota pacing code', '--launcher', 'console', '--providers', 'openai,anthropic,xai', '--json']]);
-    expect(started).toMatchObject({ provider: 'grok', conversationRef: expect.stringMatching(/^pending:/) });
+    expect(started).toMatchObject({ provider: 'grok', conversationRef: started.session.conversationRef });
+    expect(started.conversationRef).not.toMatch(/^pending:/);
     expect(started.warning).toBeUndefined();
     expect(started.session).toMatchObject({ provider: 'grok' });
     expect(f.row(started.session.id)).toMatchObject({
@@ -97,7 +98,7 @@ describe('Provider-neutral Start', () => {
     expect(turns('codex')).toEqual([]);
     expect(turns('claude')).toEqual([]);
     // The pending alias is adopted by the native conversation, and the compact decision line has what it needs.
-    expect(f.db.pendingConversations.get(started.conversationRef)).toMatchObject({ provider: 'grok', title: expect.stringContaining('Grok'), rawMetadata: { adoptedConversationRef: expect.any(String) } });
+    expect(f.db.pendingConversations.getByAdoptedRef('demo', 'grok', started.conversationRef)).toMatchObject({ provider: 'grok', title: expect.stringContaining('Grok'), rawMetadata: { adoptedConversationRef: started.conversationRef } });
     expect(eventLogLines(f.row(started.session.id)).some(line => line.type === 'status' && line.text.startsWith('Auto chose Grok 4.7, high'))).toBe(true);
   });
 

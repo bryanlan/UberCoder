@@ -6,6 +6,7 @@ import type {
   BoundSession,
   ModelProfileKey,
   ModelProfilesResponse,
+  ConversationHistoryPage,
   ConversationSearchResponse,
   ConversationTimeline,
   CreateDirectoryRequest,
@@ -41,12 +42,14 @@ import { queryClient } from './query-client';
 export class ApiError extends Error {
   details?: unknown;
   status?: number;
+  code?: string;
 
-  constructor(message: string, options: { details?: unknown; status?: number } = {}) {
+  constructor(message: string, options: { details?: unknown; status?: number; code?: string } = {}) {
     super(message);
     this.name = 'ApiError';
     this.details = options.details;
     this.status = options.status;
+    this.code = options.code;
   }
 }
 
@@ -105,7 +108,11 @@ async function request<T>(input: string, init: RequestInit = {}, csrfToken?: str
       // The server rejected CSRF before executing the action. Never replay other failures.
       return request<T>(input, init, state.csrfToken, false);
     }
-    throw new ApiError(body?.error ?? 'Request failed.', { details: body?.details, status: response.status });
+    throw new ApiError(body?.error ?? 'Request failed.', {
+      details: body?.details,
+      status: response.status,
+      code: typeof body?.code === 'string' ? body.code : undefined,
+    });
   }
   return body as T;
 }
@@ -147,7 +154,20 @@ export const api = {
     request<AuthState>('/api/auth/me', { cache: 'no-store', signal }),
   login: (password: string) => request<AuthState>('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: (csrfToken?: string) => request<void>('/api/auth/logout', { method: 'POST', body: '{}' }, csrfToken),
-  tree: () => request<TreeResponse>('/api/projects/tree'),
+  tree: ({ signal }: { signal?: AbortSignal } = {}) => request<TreeResponse>('/api/projects/tree', { signal }),
+  projectHistory: (
+    projectSlug: string,
+    provider: string,
+    options: { cursor?: string; limit?: number; signal?: AbortSignal } = {},
+  ) => {
+    const params = new URLSearchParams({ provider });
+    if (options.cursor) params.set('cursor', options.cursor);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    return request<ConversationHistoryPage>(
+      `/api/projects/${encodeURIComponent(projectSlug)}/history?${params.toString()}`,
+      { signal: options.signal },
+    );
+  },
   agentReference: (reference: { projectSlug: string; provider: string; conversationRef: string }) =>
     request<AgentReference>(`/api/agent-reference?${new URLSearchParams(reference)}`),
   wikiList: (projectSlug: string, offset = 0) => request<WikiListResponse>(

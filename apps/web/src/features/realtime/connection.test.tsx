@@ -38,12 +38,14 @@ function Harness(props: {
   onEvent: (event: SessionEvent) => void;
   onParseError?: (message: string) => void;
   onConnectionError?: (message: string) => void;
+  onReconnect?: () => void;
 }) {
   useRealtimeConnection({
     authenticated: props.authenticated,
     onEvent: props.onEvent,
     onParseError: props.onParseError ?? vi.fn(),
     onConnectionError: props.onConnectionError ?? vi.fn(),
+    onReconnect: props.onReconnect,
   });
   return null;
 }
@@ -97,5 +99,19 @@ describe('useRealtimeConnection', () => {
     expect(CapturingEventSource.instances).toHaveLength(1);
     expect(onParseError).toHaveBeenCalledWith('Lost event stream parsing. Refresh to recover.');
     expect(onConnectionError).toHaveBeenCalledWith('Realtime connection dropped. The page is still usable and polling the project tree and selected conversation.');
+  });
+
+  it('notifies onReconnect once the EventSource recovers after a connection error', () => {
+    const onReconnect = vi.fn();
+    render(<Harness authenticated onEvent={vi.fn()} onReconnect={onReconnect} />);
+
+    // Initial open is not a reconnect
+    CapturingEventSource.instances[0]?.onopen?.(new Event('open'));
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    // Error then open triggers one reconciliation
+    CapturingEventSource.instances[0]?.onerror?.(new Event('error'));
+    CapturingEventSource.instances[0]?.onopen?.(new Event('open'));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
   });
 });

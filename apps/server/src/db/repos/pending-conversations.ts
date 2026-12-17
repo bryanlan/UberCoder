@@ -1,9 +1,14 @@
 import Database from 'better-sqlite3';
-import type { ConversationSummary } from '@agent-console/shared';
+import type { ConversationSummary, TreeConversation } from '@agent-console/shared';
+import { compareConversationPlacement } from '@agent-console/shared';
+import { isConversationVisibleInDiscovery } from '../../lib/conversation-visibility.js';
 import { boolAsInt, optionalString, parseJson, type SqliteRow } from '../utils.js';
 
 export class PendingConversationsRepo {
-  constructor(private readonly sqlite: Database.Database) {}
+  constructor(
+    private readonly sqlite: Database.Database,
+    private readonly onMutation?: () => void,
+  ) {}
 
   put(item: ConversationSummary): void {
     this.sqlite.prepare(`
@@ -31,6 +36,7 @@ export class PendingConversationsRepo {
       degraded: boolAsInt(item.degraded),
       raw_metadata_json: item.rawMetadata ? JSON.stringify(item.rawMetadata) : null,
     });
+    this.onMutation?.();
   }
 
   list(): ConversationSummary[] {
@@ -43,6 +49,60 @@ export class PendingConversationsRepo {
       order by coalesce(pc.created_at, pc.updated_at) desc, pc.ref asc
     `).all() as SqliteRow[];
     return rows.map(mapPendingConversationRow);
+  }
+
+  /** Lightweight read of unadopted pending conversations for the HTTP tree, excluding adopted aliases in SQL. */
+  listUnadoptedTreeSummaries(): { visible: TreeConversation[]; hiddenRefs: Set<string> } {
+    const rows = this.sqlite.prepare(`
+      select
+        pc.ref,
+        pc.project_slug,
+        pc.provider,
+        coalesce(cto.title, pc.title) as title,
+        pc.created_at,
+        pc.updated_at,
+        pc.degraded,
+        bs.id as bound_session_id,
+        case when pc.provider = 'codex' then json_extract(pc.raw_metadata_json, '$.originator') end as originator,
+        case when pc.provider = 'codex' then json_extract(pc.raw_metadata_json, '$.source') end as source
+      from pending_conversations pc
+      left join conversation_title_overrides cto
+        on cto.project_slug = pc.project_slug and cto.provider = pc.provider and cto.ref = pc.ref
+      left join bound_sessions bs on bs.id = pc.bound_session_id and bs.should_restore = 1
+      where coalesce(json_type(pc.raw_metadata_json, '$.adoptedConversationRef'), '') <> 'text'
+    `).all() as SqliteRow[];
+
+    const visible: TreeConversation[] = [];
+    const hiddenRefs = new Set<string>();
+    for (const row of rows) {
+      const ref = String(row.ref);
+      const provider = String(row.provider) as TreeConversation['provider'];
+      const title = String(row.title);
+      const originator = optionalString(row.originator);
+      const source = optionalString(row.source);
+      const rawMetadata = originator !== undefined || source !== undefined
+        ? { ...(originator !== undefined ? { originator } : {}), ...(source !== undefined ? { source } : {}) }
+        : undefined;
+      if (!isConversationVisibleInDiscovery({ title, provider, rawMetadata })) {
+        hiddenRefs.add(ref);
+        continue;
+      }
+      const boundSessionId = optionalString(row.bound_session_id);
+      visible.push({
+        ref,
+        kind: 'pending',
+        projectSlug: String(row.project_slug),
+        provider,
+        title,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+        isBound: Boolean(boundSessionId),
+        ...(boundSessionId ? { boundSessionId } : {}),
+        degraded: Boolean(row.degraded),
+      });
+    }
+    visible.sort(compareConversationPlacement);
+    return { visible, hiddenRefs };
   }
 
   get(ref: string): ConversationSummary | undefined {
@@ -82,6 +142,7 @@ export class PendingConversationsRepo {
 
   delete(ref: string): void {
     this.sqlite.prepare(`delete from pending_conversations where ref = ?`).run(ref);
+    this.onMutation?.();
   }
 }
 

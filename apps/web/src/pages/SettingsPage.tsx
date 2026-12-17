@@ -140,10 +140,8 @@ export function SettingsPage({
   }, [settings]);
 
   async function refreshProjectTree(): Promise<void> {
-    await queryClient.fetchQuery({
-      queryKey: ['tree'],
-      queryFn: () => api.refreshTree(csrfToken),
-    });
+    const nextTree = await api.refreshTree(csrfToken);
+    queryClient.setQueryData(['tree'], nextTree);
   }
 
   const restartMutation = useMutation({

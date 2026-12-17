@@ -28,6 +28,7 @@ export interface ApplySessionEventContext {
     message: NormalizedMessage;
   }) => void;
   scheduleTimelineMessageRefresh: (projectSlug: string, provider: ProviderId, conversationRef: string) => void;
+  scheduleTreeRefresh?: (options?: { immediate?: boolean }) => void;
 }
 
 function hasSelectedConversation(context: ApplySessionEventContext): context is ApplySessionEventContext & {
@@ -153,7 +154,11 @@ export function applySessionEvent(event: SessionEvent, context: ApplySessionEven
   }
 
   if (event.type === 'session.released') {
-    context.queryClient.invalidateQueries({ queryKey: ['tree'] });
+    if (context.scheduleTreeRefresh) {
+      context.scheduleTreeRefresh({ immediate: true });
+    } else {
+      context.queryClient.invalidateQueries({ queryKey: ['tree'] });
+    }
     if (eventTargetsSelectedConversation(context, event)) {
       invalidateSelectedTimeline(context);
     }
@@ -161,7 +166,11 @@ export function applySessionEvent(event: SessionEvent, context: ApplySessionEven
   }
 
   if (event.type === 'conversation.index-updated') {
-    context.queryClient.invalidateQueries({ queryKey: ['tree'] });
+    if (context.scheduleTreeRefresh) {
+      context.scheduleTreeRefresh();
+    } else {
+      context.queryClient.invalidateQueries({ queryKey: ['tree'] });
+    }
     const eventTargetsSelection = Boolean(
       event.projectSlug
       && event.provider

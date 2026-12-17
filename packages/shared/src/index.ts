@@ -261,10 +261,21 @@ export const CONVERSATION_SEARCH_RECENCY_BUCKETS = [
 ] as const;
 export type ConversationSearchRecencyBucket = (typeof CONVERSATION_SEARCH_RECENCY_BUCKETS)[number];
 
+export const HISTORY_CHANGED_CODE = 'HISTORY_CHANGED';
+
+export interface ProviderHistoryWindow {
+  totalHistoryCount: number;
+  totalConversationCount: number;
+  hasMoreHistory: boolean;
+  nextCursor?: string;
+  historyRevision: string;
+}
+
 export interface ProviderNode {
   id: ProviderId;
   label: string;
   conversations: ConversationSummary[];
+  history?: ProviderHistoryWindow;
 }
 
 export interface ProjectSummary {
@@ -304,6 +315,44 @@ export interface ConversationSummary {
   model?: string;
   statusKind?: 'run-failure';
   rawMetadata?: Record<string, unknown>;
+}
+
+export type TreeConversation = Pick<
+  ConversationSummary,
+  | 'ref'
+  | 'kind'
+  | 'projectSlug'
+  | 'provider'
+  | 'title'
+  | 'excerpt'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'isBound'
+  | 'boundSessionId'
+  | 'agentControlled'
+  | 'degraded'
+> & {
+  rawMetadata?: {
+    syntheticSessionPlaceholder: true;
+  };
+};
+
+export interface ConversationHistoryPage {
+  projectSlug: string;
+  provider: ProviderId;
+  conversations: TreeConversation[];
+  history: ProviderHistoryWindow;
+}
+
+/** Shared sidebar placement ordering: newest createdAt (or updatedAt fallback) first, then ascending ref. */
+export function compareConversationPlacement(
+  a: Pick<ConversationSummary, 'createdAt' | 'updatedAt' | 'ref'>,
+  b: Pick<ConversationSummary, 'createdAt' | 'updatedAt' | 'ref'>,
+): number {
+  const aPlacedAt = a.createdAt ?? a.updatedAt;
+  const bPlacedAt = b.createdAt ?? b.updatedAt;
+  const placedAtComparison = bPlacedAt.localeCompare(aPlacedAt);
+  return placedAtComparison || a.ref.localeCompare(b.ref);
 }
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -442,6 +491,30 @@ export interface BoundSession {
   pid?: number | null;
   eventLogPath?: string;
 }
+
+export type TreeBoundSession = Pick<
+  BoundSession,
+  | 'id'
+  | 'provider'
+  | 'projectSlug'
+  | 'conversationRef'
+  | 'status'
+  | 'title'
+  | 'shouldRestore'
+  | 'startedAt'
+  | 'updatedAt'
+  | 'lastActivityAt'
+  | 'lastOutputAt'
+  | 'lastCompletedAt'
+  | 'lastResponseAt'
+  | 'autoTrackedAt'
+  | 'manualSuspendedAt'
+  | 'pressureSuspendedAt'
+  | 'idleSuspendedAt'
+  | 'isWorking'
+  | 'runFailure'
+  | 'launchContext'
+>;
 
 export function isBoundSessionSuspended(session: BoundSession | undefined): boolean {
   return Boolean(session?.manualSuspendedAt || session?.pressureSuspendedAt || session?.idleSuspendedAt);

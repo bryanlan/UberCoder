@@ -409,9 +409,10 @@ try {
     const bound = await api('POST', '/api/conversations/demo/codex/new/bind', {});
     sessionId = bound.session.id;
     evidence.sessionId = sessionId;
-    assert.match(bound.conversationRef, /^pending:/, 'The response keeps the pending alias ref.');
+    assert.equal(bound.conversationRef, bound.session.conversationRef, 'The response returns the adopted conversation ref.');
     const stored = row();
     assert.match(stored.conversation_ref, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'conversation_ref must be the thread UUID.');
+    assert.equal(bound.conversationRef, stored.conversation_ref, 'The response conversationRef matches the stored thread UUID.');
     assert.equal(stored.resume_conversation_ref, stored.conversation_ref);
     assert.ok(stored.tmux_session_name.startsWith('structured:'), 'The kept tmux_session_name column must hold the placeholder.');
     assert.equal(stored.transport, 'structured');

@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import type { ConversationSummary } from '@agent-console/shared';
+import { compareConversationPlacement, type ConversationSummary, type ProviderId, type TreeConversation } from '@agent-console/shared';
 import { treeVisibleBoundSessionSql } from '../../lib/bound-session-state.js';
 import { isConversationVisibleInDiscovery } from '../../lib/conversation-visibility.js';
 import { boolAsInt, optionalString, parseJson, type SqliteRow } from '../utils.js';
@@ -30,9 +30,17 @@ export function pickPreferredConversation(existing: ConversationSummary | undefi
   return existing;
 }
 
+export interface ProviderTreeSummarySnapshot {
+  visible: TreeConversation[];
+  hiddenRefs: Set<string>;
+}
+
 export class ConversationIndexRepo {
   private upsertStatement?: Database.Statement;
-  constructor(private readonly sqlite: Database.Database) {}
+  constructor(
+    private readonly sqlite: Database.Database,
+    private readonly onMutation?: (projectSlug: string, provider: string) => void,
+  ) {}
 
   upsert(item: ConversationSummary): void {
     if (!isConversationVisibleInDiscovery(item)) return;
@@ -66,6 +74,7 @@ export class ConversationIndexRepo {
       degraded: boolAsInt(item.degraded),
       raw_metadata_json: item.rawMetadata ? JSON.stringify(item.rawMetadata) : null,
     });
+    this.onMutation?.(item.projectSlug, item.provider);
   }
 
   replace(projectSlug: string, provider: string, items: ConversationSummary[]): void {
@@ -81,6 +90,68 @@ export class ConversationIndexRepo {
       }
     });
     tx();
+    // Always notify, even when replacing with an empty list so cached provider history clears.
+    this.onMutation?.(projectSlug, provider);
+  }
+
+  /**
+   * Lightweight, composite-key scoped read for one project and provider. Avoids scanning the full table,
+   * joining closed-session aggregates, or parsing large raw_metadata_json blobs (such as Claude projectPaths).
+   */
+  listTreeSummariesForProvider(projectSlug: string, provider: ProviderId): ProviderTreeSummarySnapshot {
+    const rows = this.sqlite.prepare(`
+      select
+        ci.project_slug,
+        ci.provider,
+        ci.ref,
+        ci.kind,
+        coalesce(cto.title, ci.title) as title,
+        substr(ci.excerpt, 1, 120) as excerpt,
+        ci.created_at,
+        ci.updated_at,
+        ci.degraded,
+        case when ci.provider = 'codex' then json_extract(ci.raw_metadata_json, '$.originator') end as originator,
+        case when ci.provider = 'codex' then json_extract(ci.raw_metadata_json, '$.source') end as source
+      from conversation_index ci
+      left join conversation_title_overrides cto
+        on cto.project_slug = ci.project_slug
+       and cto.provider = ci.provider
+       and cto.ref = ci.ref
+      where ci.project_slug = ?
+        and ci.provider = ?
+    `).all(projectSlug, provider) as SqliteRow[];
+
+    const visible: TreeConversation[] = [];
+    const hiddenRefs = new Set<string>();
+    for (const row of rows) {
+      const ref = String(row.ref);
+      const title = String(row.title);
+      const originator = optionalString(row.originator);
+      const source = optionalString(row.source);
+      const rawMetadata = originator !== undefined || source !== undefined
+        ? { ...(originator !== undefined ? { originator } : {}), ...(source !== undefined ? { source } : {}) }
+        : undefined;
+      if (!isConversationVisibleInDiscovery({ title, provider, rawMetadata })) {
+        hiddenRefs.add(ref);
+        continue;
+      }
+      const excerpt = optionalString(row.excerpt);
+      const createdAt = optionalString(row.created_at);
+      visible.push({
+        ref,
+        kind: row.kind === 'pending' ? 'pending' : 'history',
+        projectSlug: String(row.project_slug),
+        provider,
+        title,
+        ...(excerpt !== undefined ? { excerpt } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        updatedAt: String(row.updated_at),
+        isBound: false,
+        degraded: Boolean(row.degraded),
+      });
+    }
+    visible.sort(compareConversationPlacement);
+    return { visible, hiddenRefs };
   }
 
   list(): ConversationSummary[] {

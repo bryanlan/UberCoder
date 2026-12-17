@@ -1,9 +1,21 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ProjectSummary, ProviderId, TreeResponse } from '@agent-console/shared';
-import { PROVIDERS } from '@agent-console/shared';
+import {
+  compareConversationPlacement,
+  PROVIDERS,
+  type ConversationHistoryPage,
+  type ConversationSummary,
+  type ProjectSummary,
+  type ProviderHistoryWindow,
+  type ProviderId,
+  type TreeBoundSession,
+  type TreeConversation,
+  type TreeResponse,
+} from '@agent-console/shared';
 import type { ConfigService, MergedProviderSettings } from '../config/service.js';
 import { AppDatabase, pickPreferredConversation, type ConversationSearchIndexChunk, type ConversationSearchStateRow } from '../db/database.js';
+import type { ProviderTreeSummarySnapshot } from '../db/repos/conversation-index.js';
 import { listFilesRecursive, pathExists, statFileSafe } from '../providers/file-utils.js';
 import { buildSyntheticConversationFromSession } from '../lib/conversation-summary.js';
 import { loadProviderConversationFromSummary, resolveProviderTranscriptPath } from '../lib/provider-conversation-cache.js';
@@ -25,12 +37,11 @@ import {
 import { conversationBelongsToProject } from '../providers/transcripts/base.js';
 import { getClaudeProjectTranscriptRoots } from '../providers/claude-provider.js';
 import { TranscriptDirectoryWatcher } from './transcript-directory-watcher.js';
-import type { ConversationSummary } from '@agent-console/shared';
 import { RealtimeEventBus } from '../realtime/event-bus.js';
 import { isTreeVisibleBoundSession } from '../lib/bound-session-state.js';
 import { TRANSCRIPT_PARSER_VERSION, type ProviderAdapter } from '../providers/types.js';
 import { buildConversationSearchChunks } from '../search/conversation-search.js';
-import { stampAgentControlledConversations } from '../lib/agent-controlled.js';
+import { agentControlledByConversation, stampAgentControlledConversations } from '../lib/agent-controlled.js';
 import { isBoundSessionVisibleInDiscovery, isConversationVisibleInDiscovery } from '../lib/conversation-visibility.js';
 import type { CoordinationTelemetryRecord } from '../coordination/telemetry.js';
 
@@ -134,11 +145,98 @@ export function createTranscriptWatchFilter(input: {
   return { skipDirectory, includeFile };
 }
 
+export const DESKTOP_INITIAL_UNBOUND_PER_PROVIDER = 2;
+export const MOBILE_INITIAL_UNBOUND_PER_PROJECT = 50;
+
+export class InvalidHistoryCursorError extends Error {
+  constructor(message = 'Invalid history cursor.') {
+    super(message);
+    this.name = 'InvalidHistoryCursorError';
+  }
+}
+
+export class StaleHistoryCursorError extends Error {
+  constructor(message = 'Conversation history changed while paging.') {
+    super(message);
+    this.name = 'StaleHistoryCursorError';
+  }
+}
+
+interface EncodedHistoryCursor {
+  v: 1;
+  projectSlug: string;
+  provider: ProviderId;
+  revision: string;
+  offset: number;
+}
+
+function encodeHistoryCursor(cursor: EncodedHistoryCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+function decodeHistoryCursor(raw: string, projectSlug: string, provider: ProviderId): EncodedHistoryCursor {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    throw new InvalidHistoryCursorError();
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new InvalidHistoryCursorError();
+  }
+  const candidate = parsed as Record<string, unknown>;
+  if (
+    candidate.v !== 1
+    || candidate.projectSlug !== projectSlug
+    || candidate.provider !== provider
+    || typeof candidate.revision !== 'string'
+    || candidate.revision.length === 0
+    || typeof candidate.offset !== 'number'
+    || !Number.isSafeInteger(candidate.offset)
+    || candidate.offset < 0
+  ) {
+    throw new InvalidHistoryCursorError();
+  }
+  return {
+    v: 1,
+    projectSlug,
+    provider,
+    revision: candidate.revision,
+    offset: candidate.offset,
+  };
+}
+
+function computeRemainingHistoryRevision(items: readonly TreeConversation[]): string {
+  const hash = createHash('sha256');
+  for (const item of items) {
+    hash.update(item.ref);
+    hash.update('\0');
+    hash.update(item.title);
+    hash.update('\0');
+    hash.update(item.excerpt ?? '');
+    hash.update('\0');
+    hash.update(item.createdAt ?? '');
+    hash.update('\0');
+    hash.update(item.updatedAt);
+    hash.update('\0');
+    hash.update(item.degraded ? '1' : '0');
+    hash.update('\0');
+    hash.update(item.agentControlled?.launcherName ?? '');
+    hash.update('\n');
+  }
+  return hash.digest('base64url').slice(0, 16);
+}
+
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  codex: 'Codex',
+  claude: 'Claude',
+  grok: 'Grok',
+  vibe: 'Mistral Vibe',
+  antigravity: 'Antigravity',
+};
+
 function compareConversationTreeOrder(a: ConversationSummary, b: ConversationSummary): number {
-  const aPlacedAt = a.createdAt ?? a.updatedAt;
-  const bPlacedAt = b.createdAt ?? b.updatedAt;
-  const placedAtComparison = bPlacedAt.localeCompare(aPlacedAt);
-  return placedAtComparison || a.ref.localeCompare(b.ref);
+  return compareConversationPlacement(a, b);
 }
 
 export function getProviderTranscriptRefreshDelay(
@@ -199,6 +297,12 @@ export class IndexingService {
   private codexGroupsCache?: { projects: ActiveProject[]; groups: CodexProjectGroup[] };
   private antigravityGroupsCache?: { projects: ActiveProject[]; groups: AntigravityProjectGroup[] };
   private projectCache: Awaited<ReturnType<ProjectService['listActiveProjects']>> = [];
+  private projectCacheRevision = 0;
+  private readonly providerHistoryCache = new Map<string, {
+    revision: number;
+    dataVersion: number;
+    snapshot: ProviderTreeSummarySnapshot;
+  }>();
   private watchConfigSignature?: string;
   private refreshPromise?: Promise<void>;
   private fullRefreshPromise?: Promise<void>;
@@ -316,7 +420,7 @@ export class IndexingService {
   private async performRefreshAll(): Promise<void> {
     this.refreshGeneration += 1;
     const projects = await this.projectService.listActiveProjects();
-    this.projectCache = projects;
+    this.setProjectCache(projects);
     this.persistProjectMetadata(projects);
     for (const providerId of PROVIDERS) {
       const provider = this.providerRegistry.get(providerId);
@@ -346,7 +450,7 @@ export class IndexingService {
   private async performProjectProviderRefresh(projectSlug: string, providerId: ProviderId): Promise<void> {
     this.refreshGeneration += 1;
     const projects = await this.projectService.listActiveProjects();
-    this.projectCache = projects;
+    this.setProjectCache(projects);
     this.persistProjectMetadata(projects);
     const project = projects.find((candidate) => candidate.slug === projectSlug);
     if (!project) {
@@ -375,8 +479,326 @@ export class IndexingService {
     await this.syncWatchers();
   }
 
+  /** Combined revision token covering project config, DB tree tables, and enabled structured providers. */
+  getTreeRevisionKey(structuredProviders: readonly ProviderId[]): string {
+    return `${this.projectCacheRevision}:${this.db.getTreeDataRevision()}:${structuredProviders.join(',')}`;
+  }
+
+  private setProjectCache(projects: ActiveProject[]): void {
+    this.projectCache = projects;
+    this.projectCacheRevision += 1;
+  }
+
+  private getProviderHistorySnapshot(projectSlug: string, provider: ProviderId): ProviderTreeSummarySnapshot {
+    const key = `${projectSlug}\0${provider}`;
+    const revision = this.db.getProviderHistoryRevision(projectSlug, provider);
+    const dataVersion = this.db.getExternalDataVersion();
+    const cached = this.providerHistoryCache.get(key);
+    if (cached && cached.revision === revision && cached.dataVersion === dataVersion) {
+      return cached.snapshot;
+    }
+    const snapshot = this.db.conversationIndex.listTreeSummariesForProvider(projectSlug, provider);
+    this.providerHistoryCache.set(key, { revision, dataVersion, snapshot });
+    return snapshot;
+  }
+
+  private buildWindowedProjectState(
+    project: ActiveProject,
+    activeSessionsByProject: Map<string, TreeBoundSession[]>,
+    pendingByProject: Map<string, TreeConversation[]>,
+    pendingHiddenRefs: ReadonlySet<string>,
+    agentMarksByKey: ReadonlyMap<string, { launcherName: string }>,
+  ): {
+    projectSummary: ProjectSummary;
+    visibleSessions: TreeBoundSession[];
+    remainingByProvider: Record<ProviderId, { items: TreeConversation[]; history: ProviderHistoryWindow }>;
+  } {
+    const snapshots = {} as Record<ProviderId, ProviderTreeSummarySnapshot>;
+    const visibleRefsByProvider = {} as Record<ProviderId, Set<string>>;
+    for (const providerId of PROVIDERS) {
+      const snapshot = this.getProviderHistorySnapshot(project.slug, providerId);
+      snapshots[providerId] = snapshot;
+      visibleRefsByProvider[providerId] = new Set(snapshot.visible.map((item) => item.ref));
+    }
+
+    const projectPending = pendingByProject.get(project.slug) ?? [];
+    const pendingByRef = new Map(projectPending.map((item) => [item.ref, item]));
+
+    const rawProjectSessions = activeSessionsByProject.get(project.slug) ?? [];
+    const visibleSessions = rawProjectSessions.filter((session) => {
+      if (!isTreeVisibleBoundSession(session)) return false;
+      if (session.conversationRef.startsWith('pending:')) {
+        if (pendingHiddenRefs.has(session.conversationRef)) return false;
+        const unadopted = pendingByRef.get(session.conversationRef);
+        if (unadopted) return true;
+        const storedPending = this.db.pendingConversations.get(session.conversationRef);
+        return isConversationVisibleInDiscovery(storedPending ?? {
+          title: session.title ?? 'Live session',
+          provider: session.provider,
+        });
+      }
+      const providerSnapshot = snapshots[session.provider];
+      if (providerSnapshot.hiddenRefs.has(session.conversationRef)) return false;
+      if (visibleRefsByProvider[session.provider].has(session.conversationRef)) return true;
+      return isConversationVisibleInDiscovery({
+        title: session.title ?? 'Live session',
+        provider: session.provider,
+      });
+    });
+    const visibleSessionIds = new Set(visibleSessions.map((session) => session.id));
+
+    const allByProvider = {} as Record<ProviderId, TreeConversation[]>;
+    const unboundByProvider = {} as Record<ProviderId, TreeConversation[]>;
+
+    for (const providerId of PROVIDERS) {
+      const historyItems = snapshots[providerId].visible.map((conversation) => {
+        const mark = agentMarksByKey.get(`${project.slug}:${providerId}:${conversation.ref}`);
+        return mark ? { ...conversation, agentControlled: mark } : { ...conversation };
+      });
+      const pendingItems = projectPending
+        .filter((conversation) => conversation.provider === providerId)
+        .map((conversation) => {
+          const reconciled = conversation.boundSessionId && !visibleSessionIds.has(conversation.boundSessionId)
+            ? { ...conversation, isBound: false, boundSessionId: undefined }
+            : { ...conversation };
+          const mark = agentMarksByKey.get(`${project.slug}:${providerId}:${reconciled.ref}`);
+          return mark ? { ...reconciled, agentControlled: mark } : reconciled;
+        });
+
+      const combined: TreeConversation[] = [...historyItems, ...pendingItems];
+      const byRefIndex = new Map<string, number>();
+      for (let i = 0; i < combined.length; i += 1) {
+        byRefIndex.set(combined[i]!.ref, i);
+      }
+
+      for (const session of visibleSessions) {
+        if (session.provider !== providerId) continue;
+        const existingIndex = byRefIndex.get(session.conversationRef);
+        if (existingIndex === undefined) {
+          const synthetic = buildSyntheticConversationFromSession(session);
+          const mark = agentMarksByKey.get(`${project.slug}:${providerId}:${synthetic.ref}`);
+          combined.push(mark ? { ...synthetic, agentControlled: mark } : synthetic);
+          byRefIndex.set(session.conversationRef, combined.length - 1);
+          continue;
+        }
+        combined[existingIndex] = {
+          ...combined[existingIndex]!,
+          isBound: true,
+          boundSessionId: session.id,
+        };
+      }
+
+      combined.sort(compareConversationPlacement);
+      allByProvider[providerId] = combined;
+      unboundByProvider[providerId] = combined.filter(
+        (conversation) => !conversation.isBound && conversation.kind === 'history',
+      );
+    }
+
+    const includedKeys = new Set<string>();
+    const keyOf = (providerId: ProviderId, ref: string) => `${providerId}\0${ref}`;
+
+    for (const providerId of PROVIDERS) {
+      for (const conversation of allByProvider[providerId]) {
+        if (conversation.isBound || conversation.kind === 'pending') {
+          includedKeys.add(keyOf(providerId, conversation.ref));
+        }
+      }
+      for (const conversation of unboundByProvider[providerId].slice(0, DESKTOP_INITIAL_UNBOUND_PER_PROVIDER)) {
+        includedKeys.add(keyOf(providerId, conversation.ref));
+      }
+    }
+
+    const allUnboundAcrossProviders = PROVIDERS
+      .flatMap((providerId) => unboundByProvider[providerId])
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || compareConversationPlacement(a, b));
+    for (const conversation of allUnboundAcrossProviders.slice(0, MOBILE_INITIAL_UNBOUND_PER_PROJECT)) {
+      includedKeys.add(keyOf(conversation.provider, conversation.ref));
+    }
+
+    const providers = {} as ProjectSummary['providers'];
+    const remainingByProvider = {} as Record<ProviderId, { items: TreeConversation[]; history: ProviderHistoryWindow }>;
+
+    for (const providerId of PROVIDERS) {
+      const initialConversations = allByProvider[providerId].filter((item) => includedKeys.has(keyOf(providerId, item.ref)));
+      const remaining = unboundByProvider[providerId].filter((item) => !includedKeys.has(keyOf(providerId, item.ref)));
+      const historyRevision = computeRemainingHistoryRevision(remaining);
+      const hasMoreHistory = remaining.length > 0;
+      const history: ProviderHistoryWindow = {
+        totalHistoryCount: unboundByProvider[providerId].length,
+        totalConversationCount: allByProvider[providerId].length,
+        hasMoreHistory,
+        ...(hasMoreHistory
+          ? {
+              nextCursor: encodeHistoryCursor({
+                v: 1,
+                projectSlug: project.slug,
+                provider: providerId,
+                revision: historyRevision,
+                offset: 0,
+              }),
+            }
+          : {}),
+        historyRevision,
+      };
+      providers[providerId] = {
+        id: providerId,
+        label: PROVIDER_LABELS[providerId],
+        conversations: initialConversations,
+        history,
+      };
+      remainingByProvider[providerId] = { items: remaining, history };
+    }
+
+    return {
+      projectSummary: {
+        slug: project.slug,
+        directoryName: project.directoryName,
+        displayName: project.displayName,
+        path: project.path,
+        tags: project.tags,
+        notes: project.notes,
+        allowedLocalhostPorts: project.allowedLocalhostPorts,
+        providers,
+      },
+      visibleSessions,
+      remainingByProvider,
+    };
+  }
+
+  private getWindowedTree(): Omit<TreeResponse, 'structuredProviders'> {
+    const rawSessions = this.db.boundSessions.listTreeSummaries();
+    const activeSessionsByProject = new Map<string, TreeBoundSession[]>();
+    for (const session of rawSessions) {
+      const list = activeSessionsByProject.get(session.projectSlug);
+      if (list) list.push(session);
+      else activeSessionsByProject.set(session.projectSlug, [session]);
+    }
+
+    const pendingSnapshot = this.db.pendingConversations.listUnadoptedTreeSummaries();
+    const pendingByProject = new Map<string, TreeConversation[]>();
+    for (const pending of pendingSnapshot.visible) {
+      const list = pendingByProject.get(pending.projectSlug);
+      if (list) list.push(pending);
+      else pendingByProject.set(pending.projectSlug, [pending]);
+    }
+
+    const agentMarksByKey = agentControlledByConversation(this.db.boundSessions.listAgentLaunchMarks());
+    const projects: ProjectSummary[] = [];
+    const boundSessions: TreeBoundSession[] = [];
+
+    const activeProjectSlugs = new Set(this.projectCache.map((project) => project.slug));
+    for (const project of this.projectCache) {
+      const state = this.buildWindowedProjectState(
+        project,
+        activeSessionsByProject,
+        pendingByProject,
+        pendingSnapshot.hiddenRefs,
+        agentMarksByKey,
+      );
+      projects.push(state.projectSummary);
+      boundSessions.push(...state.visibleSessions);
+    }
+
+    // Preserve any discovery-visible bound session whose project is not currently in projectCache, matching full getTree().
+    for (const [slug, sessions] of activeSessionsByProject) {
+      if (activeProjectSlugs.has(slug)) continue;
+      for (const session of sessions) {
+        if (!isTreeVisibleBoundSession(session)) continue;
+        if (session.conversationRef.startsWith('pending:') && pendingSnapshot.hiddenRefs.has(session.conversationRef)) continue;
+        if (!isConversationVisibleInDiscovery({ title: session.title ?? 'Live session', provider: session.provider })) continue;
+        boundSessions.push(session);
+      }
+    }
+
+    projects.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    boundSessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    return {
+      projects,
+      boundSessions,
+      lastIndexedAt: this.db.meta.get('lastIndexedAt'),
+    };
+  }
+
+  /** Serves one revision-bound page of older unbound history outside the initial tree window. */
+  getProjectProviderHistoryPage(
+    projectSlug: string,
+    provider: ProviderId,
+    options: { cursor?: string; limit: number },
+  ): ConversationHistoryPage | undefined {
+    const project = this.projectCache.find((candidate) => candidate.slug === projectSlug);
+    if (!project) return undefined;
+
+    const rawSessions = this.db.boundSessions.listTreeSummaries();
+    const activeSessionsByProject = new Map<string, TreeBoundSession[]>();
+    for (const session of rawSessions) {
+      if (session.projectSlug !== projectSlug) continue;
+      const list = activeSessionsByProject.get(session.projectSlug);
+      if (list) list.push(session);
+      else activeSessionsByProject.set(session.projectSlug, [session]);
+    }
+    const pendingSnapshot = this.db.pendingConversations.listUnadoptedTreeSummaries();
+    const pendingByProject = new Map<string, TreeConversation[]>();
+    for (const pending of pendingSnapshot.visible) {
+      if (pending.projectSlug !== projectSlug) continue;
+      const list = pendingByProject.get(pending.projectSlug);
+      if (list) list.push(pending);
+      else pendingByProject.set(pending.projectSlug, [pending]);
+    }
+    const agentMarksByKey = agentControlledByConversation(this.db.boundSessions.listAgentLaunchMarks());
+
+    const state = this.buildWindowedProjectState(
+      project,
+      activeSessionsByProject,
+      pendingByProject,
+      pendingSnapshot.hiddenRefs,
+      agentMarksByKey,
+    );
+    const { items: remaining, history: baseHistory } = state.remainingByProvider[provider];
+
+    let offset = 0;
+    if (options.cursor !== undefined) {
+      const decoded = decodeHistoryCursor(options.cursor, projectSlug, provider);
+      if (decoded.revision !== baseHistory.historyRevision) {
+        throw new StaleHistoryCursorError();
+      }
+      offset = decoded.offset;
+    }
+
+    const pageItems = remaining.slice(offset, offset + options.limit);
+    const nextOffset = offset + pageItems.length;
+    const hasMoreHistory = nextOffset < remaining.length;
+
+    return {
+      projectSlug,
+      provider,
+      conversations: pageItems,
+      history: {
+        totalHistoryCount: baseHistory.totalHistoryCount,
+        totalConversationCount: baseHistory.totalConversationCount,
+        hasMoreHistory,
+        ...(hasMoreHistory
+          ? {
+              nextCursor: encodeHistoryCursor({
+                v: 1,
+                projectSlug,
+                provider,
+                revision: baseHistory.historyRevision,
+                offset: nextOffset,
+              }),
+            }
+          : {}),
+        historyRevision: baseHistory.historyRevision,
+      },
+    };
+  }
+
   /** The tree without the provider lanes, which the route adds from the session manager. */
-  getTree(): Omit<TreeResponse, 'structuredProviders'> {
+  getTree(options: { history?: 'all' | 'window' } = {}): Omit<TreeResponse, 'structuredProviders'> {
+    if (options.history === 'window') {
+      return this.getWindowedTree();
+    }
     // One index read serves both the live-session visibility check and the history list; a lookup per
     // live session re-ran the closed-conversation scan each time and cost about a second per tree (2026-11-21).
     const indexed = this.db.conversationIndex.list();
@@ -480,7 +902,7 @@ export class IndexingService {
 
   async loadProjectMetadata(options: { backfillSearchIndex?: boolean } = {}): Promise<void> {
     const projects = await this.projectService.listActiveProjects();
-    this.projectCache = projects;
+    this.setProjectCache(projects);
     this.persistProjectMetadata(projects);
     if (options.backfillSearchIndex === true) {
       await this.backfillMissingSearchIndexRows(projects);
@@ -492,7 +914,7 @@ export class IndexingService {
     const watchPaths = new Set<string>();
     const antigravityBrainRoots = new Set<string>();
     const projects = await this.projectService.listActiveProjects();
-    this.projectCache = projects;
+    this.setProjectCache(projects);
     this.persistProjectMetadata(projects);
     for (const project of projects) {
       for (const providerId of PROVIDERS) {
@@ -885,7 +1307,7 @@ export class IndexingService {
    */
   async catchUpAntigravityHistory(discoveryRootFilter?: string): Promise<void> {
     const projects = await this.projectService.listActiveProjects();
-    this.projectCache = projects;
+    this.setProjectCache(projects);
     const touched = new Set<string>();
     const normalizedFilter = discoveryRootFilter ? path.resolve(discoveryRootFilter) : undefined;
     for (const group of this.antigravityProjectGroups(projects)) {

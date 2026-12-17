@@ -110,7 +110,7 @@ export async function startConversation(
     if (typeof deps.db.pendingConversations.get(pendingRef)?.rawMetadata?.adoptedConversationRef !== 'string') {
       deps.db.pendingConversations.put({ ...pendingConversation, boundSessionId: session.id, isBound: true });
     }
-    return { session, conversationRef: pendingRef, provider, ...(warning ? { warning } : {}) };
+    return { session, conversationRef: session.conversationRef, provider, ...(warning ? { warning } : {}) };
   } catch (error) {
     deps.db.pendingConversations.delete(pendingRef);
     throw error;

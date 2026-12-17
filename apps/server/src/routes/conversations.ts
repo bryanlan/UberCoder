@@ -396,7 +396,7 @@ export async function registerConversationRoutes(
     if (existingPending && existingSession?.shouldRestore) {
       const liveSession = await sessions.ensureSession(existingSession.id);
       if (liveSession) {
-        return { session: liveSession, conversationRef: existingPending.ref };
+        return { session: liveSession, conversationRef: liveSession.conversationRef };
       }
       const refreshedSession = sessions.getSessionById(existingSession.id);
       if (refreshedSession?.shouldRestore) {
@@ -438,7 +438,7 @@ export async function registerConversationRoutes(
       if (typeof db.pendingConversations.get(pendingRef)?.rawMetadata?.adoptedConversationRef !== 'string') {
         db.pendingConversations.put({ ...pendingConversation, boundSessionId: session.id, isBound: true });
       }
-      return { session, conversationRef: pendingRef };
+      return { session, conversationRef: session.conversationRef };
     } catch (error) {
       db.pendingConversations.delete(pendingRef);
       if (error instanceof StructuredSessionDisabledError) {

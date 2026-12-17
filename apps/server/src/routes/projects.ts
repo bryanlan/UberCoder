@@ -1,9 +1,25 @@
 import type { FastifyInstance } from 'fastify';
-import { PROVIDERS, type ConversationSummary, type ProviderId, type TreeResponse } from '@agent-console/shared';
+import {
+  HISTORY_CHANGED_CODE,
+  PROVIDERS,
+  type ConversationSummary,
+  type ProviderId,
+  type TreeResponse,
+} from '@agent-console/shared';
 import { z } from 'zod';
 import { nowIso } from '../lib/time.js';
+import {
+  createCachedJsonRepresentation,
+  sendCachedJsonResponse,
+  sendJsonResponse,
+  type CachedJsonRepresentation,
+} from '../lib/json-response.js';
 import { AuthService } from '../security/auth-service.js';
-import { IndexingService } from '../indexing/indexing-service.js';
+import {
+  IndexingService,
+  InvalidHistoryCursorError,
+  StaleHistoryCursorError,
+} from '../indexing/indexing-service.js';
 import { SessionManager } from '../sessions/session-manager.js';
 
 export const RECENT_AUTO_TRACK_WINDOW_MS = 8 * 60 * 60 * 1000;
@@ -16,6 +32,16 @@ const refreshProjectsBodySchema = z.object({
   ({ projectSlug, providerId }) => Boolean(projectSlug) === Boolean(providerId),
   { message: 'projectSlug and providerId must be provided together.' },
 );
+
+const historyParamsSchema = z.object({
+  projectSlug: z.string().min(1),
+});
+
+const historyQuerySchema = z.object({
+  provider: z.enum(PROVIDERS),
+  cursor: z.string().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
 
 export function findRecentUnboundConversations(
   tree: Pick<TreeResponse, 'projects'>,
@@ -47,10 +73,26 @@ export async function registerProjectRoutes(
   let lastTreeObservationCompletedAt = 0;
   let treeObservationPromise: Promise<void> | undefined;
   let treeObservationTimer: NodeJS.Timeout | undefined;
+  let cachedTree: { revision: string; representation: CachedJsonRepresentation } | undefined;
 
   // The tree tells the web which providers can run conversations (their lane is enabled), so it offers New conversation only for those.
   function withStructuredProviders(tree: Omit<TreeResponse, 'structuredProviders'>): TreeResponse {
     return { ...tree, structuredProviders: [...structuredProviders] };
+  }
+
+  function getCachedTreeRepresentation(): CachedJsonRepresentation {
+    const revision = typeof indexing.getTreeRevisionKey === 'function'
+      ? indexing.getTreeRevisionKey(structuredProviders)
+      : undefined;
+    if (revision !== undefined && cachedTree && cachedTree.revision === revision) {
+      return cachedTree.representation;
+    }
+    const payload = withStructuredProviders(indexing.getTree({ history: 'window' }));
+    const representation = createCachedJsonRepresentation(payload, 'tree');
+    if (revision !== undefined) {
+      cachedTree = { revision, representation };
+    }
+    return representation;
   }
 
   function maybeObserveSessionsForTree(): void {
@@ -87,7 +129,56 @@ export async function registerProjectRoutes(
       return;
     }
     maybeObserveSessionsForTree();
-    return withStructuredProviders(indexing.getTree());
+    const representation = getCachedTreeRepresentation();
+    return sendCachedJsonResponse(request, reply, representation, {
+      cacheControl: 'private, no-cache',
+      allowNotModified: true,
+    });
+  });
+
+  app.get('/api/projects/:projectSlug/history', async (request, reply) => {
+    try {
+      await authService.ensureAuthenticated(request, reply, false);
+    } catch {
+      return;
+    }
+    const parsedParams = historyParamsSchema.safeParse(request.params);
+    if (!parsedParams.success) {
+      reply.code(400).send({ error: 'Invalid project history route.', details: parsedParams.error.flatten() });
+      return;
+    }
+    const parsedQuery = historyQuerySchema.safeParse(request.query ?? {});
+    if (!parsedQuery.success) {
+      reply.code(400).send({ error: 'Invalid project history query.', details: parsedQuery.error.flatten() });
+      return;
+    }
+    try {
+      const page = indexing.getProjectProviderHistoryPage(
+        parsedParams.data.projectSlug,
+        parsedQuery.data.provider,
+        {
+          cursor: parsedQuery.data.cursor,
+          limit: parsedQuery.data.limit,
+        },
+      );
+      if (!page) {
+        reply.code(404).send({ error: 'Project not found.' });
+        return;
+      }
+      return sendJsonResponse(request, reply, page, {
+        cacheControl: 'private, no-store',
+      });
+    } catch (error) {
+      if (error instanceof InvalidHistoryCursorError) {
+        reply.code(400).send({ error: error.message });
+        return;
+      }
+      if (error instanceof StaleHistoryCursorError) {
+        reply.code(409).send({ error: error.message, code: HISTORY_CHANGED_CODE });
+        return;
+      }
+      throw error;
+    }
   });
 
   app.post('/api/projects/refresh', async (request, reply) => {
@@ -120,7 +211,11 @@ export async function registerProjectRoutes(
         }, 'Project refresh completed with recent-conversation auto-track failures.');
       }
     }
-    return withStructuredProviders(indexing.getTree());
+    const representation = getCachedTreeRepresentation();
+    return sendCachedJsonResponse(request, reply, representation, {
+      cacheControl: 'private, no-cache',
+      allowNotModified: false,
+    });
   });
 
   app.addHook('onClose', async () => {

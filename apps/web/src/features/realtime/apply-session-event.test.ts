@@ -53,4 +53,23 @@ describe('applySessionEvent', () => {
 
     expect(testContext.scheduleTimelineMessageRefresh).not.toHaveBeenCalled();
   });
+
+  it('routes conversation.index-updated through scheduleTreeRefresh while keeping targeted timeline invalidation immediate', () => {
+    const scheduleTreeRefresh = vi.fn();
+    const testContext = context({ scheduleTreeRefresh });
+    const invalidateSpy = vi.spyOn(testContext.queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+
+    applySessionEvent({
+      type: 'conversation.index-updated',
+      projectSlug: 'demo',
+      provider: 'codex',
+      conversationRef: 'real-conversation',
+      timestamp: '2026-12-16T12:00:00.000Z',
+    }, testContext);
+
+    expect(scheduleTreeRefresh).toHaveBeenCalledTimes(1);
+    expect(scheduleTreeRefresh).toHaveBeenCalledWith();
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['tree'] });
+    expect(invalidateSpy).toHaveBeenCalled();
+  });
 });

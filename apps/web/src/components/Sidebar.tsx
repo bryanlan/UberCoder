@@ -1,6 +1,6 @@
 import { Bot, Check, FolderTree, GripVertical, Link as LinkIcon, LoaderCircle, Menu, Orbit, Pencil, Play, Plus, RefreshCcw, Search, Sparkles, Wind, X, Zap } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
-import { PROVIDERS, PROVIDER_NAMES, type ConversationSearchResult, type FixedModelProfileKey, type ProjectSummary, type ProviderId, type RunFailure, type TreeResponse } from '@agent-console/shared';
+import { compareConversationPlacement, PROVIDERS, PROVIDER_NAMES, type ConversationSearchResult, type FixedModelProfileKey, type ProjectSummary, type ProviderId, type RunFailure, type TreeResponse } from '@agent-console/shared';
 import clsx from 'clsx';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
@@ -14,6 +14,7 @@ import { TitleTooltip } from './TitleTooltip';
 import { StartComposer } from './StartComposer';
 import { PROVIDER_ICONS } from '../lib/provider-icons';
 import { startConversationDrag } from '../features/conversation/agent-reference';
+import type { ProjectHistoryViewState } from '../features/navigation/useProjectHistory';
 
 const enabledToggleClassName = 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300 hover:border-emerald-400/50 hover:bg-emerald-500/16';
 
@@ -49,6 +50,8 @@ interface SidebarProps {
   updatingUiPreferences: boolean;
   onRefresh: () => void;
   refreshing: boolean;
+  getProjectHistoryState?: (projectSlug: string) => ProjectHistoryViewState;
+  onLoadOlderProjectHistory?: (projectSlug: string) => Promise<void>;
 }
 
 type ConversationItem = ProjectSummary['providers'][ProviderId]['conversations'][number];
@@ -471,6 +474,10 @@ function ProjectSection({
   renamingConversationKey,
   closingConversationKey,
   tailscaleIpv4,
+  historyState,
+  onLoadOlderHistory,
+  mobileHasMoreToShow,
+  onLoadMoreMobile,
 }: {
   project: SidebarProject;
   nowMs: number;
@@ -499,6 +506,10 @@ function ProjectSection({
   renamingConversationKey?: string;
   closingConversationKey?: string;
   tailscaleIpv4?: string;
+  historyState?: ProjectHistoryViewState;
+  onLoadOlderHistory?: () => Promise<void>;
+  mobileHasMoreToShow?: boolean;
+  onLoadMoreMobile?: () => void;
 }) {
   const location = useLocation();
   const [editingProject, setEditingProject] = useState(false);
@@ -552,11 +563,22 @@ function ProjectSection({
       .filter((conversation) => conversation.provider === provider)
       .slice(0, 2));
 
+  const totalConversationCount = Math.max(
+    historyState?.totalCount ?? project.combinedConversations.length,
+    project.combinedConversations.length,
+  );
+  const hasMoreServerHistory = !workMode && Boolean(historyState?.hasMoreHistory);
+  const loadingOlderHistory = historyState?.loading === true;
+  const historyError = historyState?.error;
+
   const displayedConversations = workMode || mobile || showAllConversations
     ? project.combinedConversations
     : collapsedConversations;
 
-  const hasHiddenConversations = !workMode && !mobile && project.combinedConversations.length > collapsedConversations.length;
+  const hasHiddenConversations = !workMode && !mobile && (
+    project.combinedConversations.length > collapsedConversations.length
+    || hasMoreServerHistory
+  );
 
   return (
     <section
@@ -846,15 +868,61 @@ function ProjectSection({
               />
             ))}
             {hasHiddenConversations ? (
-              <button
-                type="button"
-                onClick={() => setShowAllConversations((current) => !current)}
-                className="ml-3 mt-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-              >
-                {showAllConversations
-                  ? 'Show less'
-                  : `Show all (${project.combinedConversations.length})`}
-              </button>
+              <div className="ml-3 mt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextExpanded = !showAllConversations;
+                    setShowAllConversations(nextExpanded);
+                    if (
+                      nextExpanded
+                      && project.combinedConversations.length <= collapsedConversations.length
+                      && hasMoreServerHistory
+                      && onLoadOlderHistory
+                    ) {
+                      void onLoadOlderHistory();
+                    }
+                  }}
+                  className="rounded-lg px-2 py-1 text-xs font-medium text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+                >
+                  {showAllConversations
+                    ? 'Show less'
+                    : `Show all (${totalConversationCount})`}
+                </button>
+                {showAllConversations && hasMoreServerHistory ? (
+                  <>
+                    <span className="text-[11px] text-slate-500">
+                      Showing {project.combinedConversations.length} of {totalConversationCount}
+                    </span>
+                    {onLoadOlderHistory ? (
+                      <button
+                        type="button"
+                        disabled={loadingOlderHistory}
+                        onClick={() => void onLoadOlderHistory()}
+                        className="rounded-lg border border-slate-700 px-2 py-1 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {loadingOlderHistory ? 'Loading older…' : 'Load older'}
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+                {showAllConversations && historyError ? (
+                  <span className="text-[11px] text-rose-300">{historyError}</span>
+                ) : null}
+              </div>
+            ) : null}
+            {!workMode && mobile && mobileHasMoreToShow && onLoadMoreMobile ? (
+              <div className="ml-3 mt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingOlderHistory}
+                  onClick={onLoadMoreMobile}
+                  className="min-h-10 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {loadingOlderHistory ? 'Loading older…' : `Load older (${project.combinedConversations.length} of ${totalConversationCount})`}
+                </button>
+                {historyError ? <span className="text-[11px] text-rose-300">{historyError}</span> : null}
+              </div>
             ) : null}
           </div>
         ) : (
@@ -942,11 +1010,14 @@ export function Sidebar({
   updatingUiPreferences,
   onRefresh,
   refreshing,
+  getProjectHistoryState,
+  onLoadOlderProjectHistory,
 }: SidebarProps) {
   const isMobile = useMediaQuery(MOBILE_LAYOUT_QUERY);
   const nowMs = useNowMs();
   const [projectFilter, setProjectFilter] = useState('');
   const [mobileChatsPerProject, setMobileChatsPerProject] = useState(20);
+  const [mobileExpandedLimits, setMobileExpandedLimits] = useState<Record<string, number>>({});
   const [newChatMode, setNewChatMode] = useState(false);
   useEffect(() => {
     if (!open) setNewChatMode(false);
@@ -1018,13 +1089,19 @@ export function Sidebar({
       ? projects.filter(project => project.slug === effectiveProjectFilter)
       : projects;
     if (!isMobile) return filteredProjects;
-    return filteredProjects.map(project => ({
-      ...project,
-      combinedConversations: [...project.combinedConversations]
-        .sort((a, b) => b.activityTimestamp.localeCompare(a.activityTimestamp))
-        .slice(0, mobileChatsPerProject),
-    }));
-  }, [manualProjectOrder, recentActivitySortEnabled, tree, workMode, isMobile, effectiveProjectFilter, mobileChatsPerProject, activeOnly, recentActivity, nowMs]);
+    return filteredProjects.map(project => {
+      const limit = Math.max(mobileChatsPerProject, mobileExpandedLimits[project.slug] ?? 0);
+      return {
+        ...project,
+        combinedConversations: [...project.combinedConversations]
+          .sort((a, b) => (
+            b.activityTimestamp.localeCompare(a.activityTimestamp)
+            || compareConversationPlacement(a.conversation, b.conversation)
+          ))
+          .slice(0, limit),
+      };
+    });
+  }, [manualProjectOrder, recentActivitySortEnabled, tree, workMode, isMobile, effectiveProjectFilter, mobileChatsPerProject, mobileExpandedLimits, activeOnly, recentActivity, nowMs]);
 
   function handleProjectDrop(targetSlug: string): void {
     if (!draggingProjectSlug || draggingProjectSlug === targetSlug) {
@@ -1168,7 +1245,10 @@ export function Sidebar({
                   Chats per project
                   <select
                     value={mobileChatsPerProject}
-                    onChange={event => setMobileChatsPerProject(Number(event.target.value))}
+                    onChange={event => {
+                      setMobileChatsPerProject(Number(event.target.value));
+                      setMobileExpandedLimits({});
+                    }}
                     className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-700 bg-slate-900 px-2 text-base text-slate-100"
                   >
                     {[5, 20, 50].map(limit => <option key={limit} value={limit}>{limit}</option>)}
@@ -1197,7 +1277,15 @@ export function Sidebar({
                 error={searchError}
                 onClose={onClose}
               />
-            ) : visibleProjects.length ? visibleProjects.map((project) => (
+            ) : visibleProjects.length ? visibleProjects.map((project) => {
+              const projectHistoryState = getProjectHistoryState?.(project.slug);
+              const totalLoadedForProject = PROVIDERS.reduce((sum, provider) => sum + project.providers[provider].conversations.length, 0);
+              const mobileLimit = Math.max(mobileChatsPerProject, mobileExpandedLimits[project.slug] ?? 0);
+              const mobileHasMoreToShow = isMobile && !workMode && (
+                totalLoadedForProject > project.combinedConversations.length
+                || Boolean(projectHistoryState?.hasMoreHistory)
+              );
+              return (
               <ProjectSection
                 key={project.slug}
                 project={project}
@@ -1235,8 +1323,19 @@ export function Sidebar({
                 renamingConversationKey={renamingConversationKey}
                 closingConversationKey={closingConversationKey}
                 tailscaleIpv4={tailscaleIpv4}
+                historyState={projectHistoryState}
+                onLoadOlderHistory={onLoadOlderProjectHistory ? () => onLoadOlderProjectHistory(project.slug) : undefined}
+                mobileHasMoreToShow={mobileHasMoreToShow}
+                onLoadMoreMobile={() => {
+                  const nextLimit = mobileLimit + 50;
+                  setMobileExpandedLimits((current) => ({ ...current, [project.slug]: nextLimit }));
+                  if (totalLoadedForProject <= mobileLimit && projectHistoryState?.hasMoreHistory && onLoadOlderProjectHistory) {
+                    void onLoadOlderProjectHistory(project.slug);
+                  }
+                }}
               />
-            )) : (
+              );
+            }) : (
               <div className="rounded-2xl border border-dashed border-slate-700 p-6 text-sm text-slate-400">
                 No active projects are visible yet. Check your config JSON and refresh.
               </div>

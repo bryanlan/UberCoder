@@ -325,3 +325,28 @@ describe('model-profile requests', () => {
     }));
   });
 });
+
+describe('project tree and history requests', () => {
+  it('passes AbortSignal on api.tree and encodes projectSlug/cursor/limit on api.projectHistory', async () => {
+    const fetchMock = installSuccessfulFetch();
+    const controller = new AbortController();
+
+    await api.tree({ signal: controller.signal });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/projects/tree');
+    expect(requestInit(fetchMock, 0).signal).toBe(controller.signal);
+
+    await api.projectHistory('demo project', 'codex', { cursor: 'abc+1', limit: 50, signal: controller.signal });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/projects/demo%20project/history?provider=codex&cursor=abc%2B1&limit=50');
+    expect(requestInit(fetchMock, 1).signal).toBe(controller.signal);
+  });
+
+  it('preserves structured error codes such as HISTORY_CHANGED on ApiError', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(409, { error: 'History changed.', code: 'HISTORY_CHANGED' })));
+
+    await expect(api.projectHistory('demo', 'codex', { cursor: 'stale' })).rejects.toMatchObject({
+      status: 409,
+      code: 'HISTORY_CHANGED',
+      message: 'History changed.',
+    });
+  });
+});

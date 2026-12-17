@@ -3,6 +3,12 @@ import { PROVIDERS, PROVIDER_NAMES, type ProjectSummary, type ProviderId } from 
 import clsx from 'clsx';
 import { Link } from 'react-router-dom';
 import { PROVIDER_ICONS } from '../../lib/provider-icons';
+import type { ProviderHistoryViewState } from '../navigation/useProjectHistory';
+
+function providerTotalConversationCount(project: ProjectSummary, provider: ProviderId): number {
+  const node = project.providers[provider];
+  return node.history?.totalConversationCount ?? node.conversations.length;
+}
 
 function ProviderGlyph({ provider, className }: { provider: ProviderId; className: string }) {
   const Icon = PROVIDER_ICONS[provider];
@@ -58,10 +64,14 @@ export function ExplorerPane({
   projects,
   project,
   selectedProvider,
+  providerHistoryState,
+  onLoadOlderProviderHistory,
 }: {
   projects?: ProjectSummary[];
   project?: ProjectSummary;
   selectedProvider?: ProviderId;
+  providerHistoryState?: ProviderHistoryViewState;
+  onLoadOlderProviderHistory?: (projectSlug: string, provider: ProviderId) => Promise<void>;
 }) {
   if (!project) {
     return (
@@ -87,7 +97,7 @@ export function ExplorerPane({
                     <div className="truncate text-lg font-semibold text-slate-100">{item.displayName}</div>
                     <div className="mt-1 break-all text-sm text-slate-400">{item.path}</div>
                     <div className="mt-3 text-xs uppercase tracking-[0.16em] text-slate-500">
-                      {item.providers.codex.conversations.length + item.providers.claude.conversations.length} conversations
+                      {providerTotalConversationCount(item, 'codex') + providerTotalConversationCount(item, 'claude')} conversations
                     </div>
                   </div>
                 </div>
@@ -124,7 +134,7 @@ export function ExplorerPane({
                       <ProviderPill provider={provider} />
                     </div>
                     <div className="mt-1 text-sm text-slate-400">
-                      {project.providers[provider].conversations.length} indexed conversations
+                      {providerTotalConversationCount(project, provider)} indexed conversations
                     </div>
                   </div>
                 </div>
@@ -136,7 +146,13 @@ export function ExplorerPane({
     );
   }
 
-  const conversations = project.providers[selectedProvider].conversations;
+  const providerNode = project.providers[selectedProvider];
+  const conversations = providerNode.conversations;
+  const totalCount = providerHistoryState?.totalCount ?? providerTotalConversationCount(project, selectedProvider);
+  const hasMoreHistory = providerHistoryState?.hasMoreHistory ?? Boolean(providerNode.history?.hasMoreHistory);
+  const loadingOlder = providerHistoryState?.loading === true;
+  const loadError = providerHistoryState?.error;
+
   return (
     <div className="h-full overflow-y-auto p-6">
       <div className="mx-auto max-w-5xl space-y-6">
@@ -145,7 +161,10 @@ export function ExplorerPane({
           <h1 className="inline-flex items-center gap-2 text-2xl font-semibold text-slate-100">
             <ProviderPill provider={selectedProvider} />
           </h1>
-          <p className="mt-1 text-sm text-slate-400">Choose an indexed conversation or start a new one from the sidebar.</p>
+          <p className="mt-1 text-sm text-slate-400">
+            Choose an indexed conversation or start a new one from the sidebar.
+            {hasMoreHistory ? ` Showing ${conversations.length} of ${totalCount}.` : ''}
+          </p>
         </div>
         {conversations.length > 0 ? (
           <div className="space-y-3">
@@ -162,6 +181,19 @@ export function ExplorerPane({
                 </div>
               </Link>
             ))}
+            {hasMoreHistory && onLoadOlderProviderHistory ? (
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={loadingOlder}
+                  onClick={() => void onLoadOlderProviderHistory(project.slug, selectedProvider)}
+                  className="rounded-xl border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {loadingOlder ? 'Loading older…' : `Load older (${conversations.length} of ${totalCount})`}
+                </button>
+                {loadError ? <span className="text-xs text-rose-300">{loadError}</span> : null}
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="rounded-3xl border border-dashed border-slate-700 p-6 text-sm text-slate-400">
