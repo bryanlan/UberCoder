@@ -145,6 +145,7 @@ export class AntigravitySession implements TransportSession {
   private exitWaiters: Array<() => void> = [];
   private adoptedRequestId: number | undefined;
   private startupContext: string | undefined;
+  private turnContextSource: (() => { text: string; remember(): void } | undefined) | undefined;
 
   constructor(init: AntigravitySessionInit) {
     this.nativeSessionId = init.sessionId;
@@ -206,6 +207,10 @@ export class AntigravitySession implements TransportSession {
     this.startupContext = text;
   }
 
+  setTurnContextSource(source: (() => { text: string; remember(): void } | undefined) | undefined): void {
+    this.turnContextSource = source;
+  }
+
   announce(): void {
     this.channel.push({ type: 'session.native', nativeSessionId: this.nativeSessionId, ...(this.path ? { transcriptPath: this.path } : {}) });
     this.channel.push({ type: 'session.state', state: 'ready' });
@@ -239,6 +244,18 @@ export class AntigravitySession implements TransportSession {
       const prompt = await this.buildPrompt({ ...input, text });
       await this.applySettings(input);
       this.assertWritable();
+      let turnUpdate: { text: string; remember(): void } | undefined;
+      if (!prefix && this.turnContextSource) {
+        try {
+          turnUpdate = this.turnContextSource();
+        } catch (error) {
+          this.log.warn({ error: this.describeError(error), sessionId: this.nativeSessionId }, 'antigravity coordination turn update failed');
+        }
+        const lastBlock = turnUpdate ? prompt[prompt.length - 1] : undefined;
+        if (turnUpdate && lastBlock && typeof lastBlock.text === 'string') {
+          lastBlock.text = `${turnUpdate.text}\n\n${lastBlock.text}`;
+        }
+      }
       const baseline = this.path ? readAntigravityTurnBaseline(this.path) : {};
       const turnId = randomUUID();
       const { id, written, result } = this.client.startRequest(ACP_METHODS.prompt, { sessionId: this.nativeSessionId, prompt }, { timeoutMs: 0 });
@@ -250,6 +267,13 @@ export class AntigravitySession implements TransportSession {
       }
       if (id === undefined) throw new NotSentError('The message was not sent: the request was not queued.');
       this.startupContext = undefined;
+      if (turnUpdate) {
+        try {
+          turnUpdate.remember();
+        } catch (error) {
+          this.log.warn({ error: this.describeError(error), sessionId: this.nativeSessionId }, 'antigravity coordination turn digest save failed');
+        }
+      }
       const startedAt = new Date().toISOString();
       const record: AntigravityTurnRecord = { turnId, requestId: id, startedAt, ...baseline };
       this.beginTurn('user', turnId, false, id, startedAt);

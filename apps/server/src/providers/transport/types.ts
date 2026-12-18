@@ -252,7 +252,10 @@ export interface PluginContext {
     cwd: string;
     pid: number;
     fresh: boolean;
-  }): Promise<{ startupContext?: string } | void>;
+  }): Promise<{
+    startupContext?: string;
+    nextTurnContext?: () => { text: string; remember(): void } | undefined;
+  } | void>;
 }
 
 /** `sendTurn` was called while the previous turn on the same session is still running. */

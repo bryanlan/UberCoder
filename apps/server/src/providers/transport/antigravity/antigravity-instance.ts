@@ -559,6 +559,9 @@ export class AntigravityInstance implements TransportInstance {
       if (fresh && result && typeof result.startupContext === 'string' && result.startupContext) {
         session.setStartupContext(result.startupContext);
       }
+      if (result && typeof result.nextTurnContext === 'function') {
+        session.setTurnContextSource(result.nextTurnContext);
+      }
     } catch (error) {
       this.log.warn({ error: errorText(error), sessionId: session.nativeSessionId }, 'antigravity coordination registration failed');
     }

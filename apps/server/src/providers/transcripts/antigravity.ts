@@ -3,7 +3,7 @@ import type { NormalizedMessage } from '@agent-console/shared';
 import { stableTextHash } from '../../lib/text.js';
 import { coordinationWakeStatus } from '../../coordination/wake.js';
 import { isAgentLaunchPrompt } from '../../grants/authority.js';
-import { withoutSessionStartContext } from '../../coordination/console-registration.js';
+import { withoutCoordinationContext } from '../../coordination/console-registration.js';
 import { buildParsedTranscript } from './base.js';
 import type { ParsedTranscript, TranscriptParseInput } from './types.js';
 import {
@@ -32,7 +32,7 @@ export async function parseAntigravityConversationFile(
 
   const messages: NormalizedMessage[] = [];
   read.value.messages.forEach((message, index) => {
-    const text = message.role === 'user' ? withoutSessionStartContext(message.text) : message.text;
+    const text = message.role === 'user' ? withoutCoordinationContext(message.text) : message.text;
     if (!text.trim()) return;
     const wakeStatus = message.role === 'user' ? coordinationWakeStatus(text) : undefined;
     const agentLaunch = message.role === 'user' && isAgentLaunchPrompt(text);

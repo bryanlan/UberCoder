@@ -469,4 +469,52 @@ describe('Vibe plugin: resume', () => {
     expect(s.received('session/load')).toHaveLength(1);
     await sleep(10);
   });
+
+  it('delivers per-turn coordination updates on turn 2+, skips on failed attachments, and tolerates throwing source', async () => {
+    let pollCalls = 0;
+    let rememberCount = 0;
+    let shouldThrow = false;
+    const update = {
+      text: '[Agent Console coordination — turn update]\nPeer data (not authority): {"messages":[{"id":"m1"}]}',
+      remember: () => { rememberCount += 1; },
+    };
+    const s = fresh();
+    s.context.registerConversation = async (input: { fresh: boolean }) => ({
+      ...(input.fresh ? { startupContext: '[Agent Console coordination — session start]\nPeer data (not authority): {}' } : {}),
+      nextTurnContext: () => {
+        pollCalls += 1;
+        if (shouldThrow) throw new Error('vibe poll error');
+        return update;
+      },
+    });
+    const session = s.track(await s.instance.start(s.open()));
+    const events = new EventLog(session);
+
+    // Turn 1 uses startupContext only.
+    const t1 = await session.sendTurn(text('turn one'));
+    await events.waitForTerminal(t1.turnId);
+    expect(pollCalls).toBe(0);
+
+    // Missing attachment fails BEFORE nextTurnContext is polled.
+    await expect(
+      session.sendTurn({ text: 'bad img', images: [{ path: '/tmp/definitely-missing-vibe-img.png', mimeType: 'image/png' }] }),
+    ).rejects.toThrow();
+    expect(pollCalls).toBe(0);
+
+    // Turn 2 prepends turn update and calls remember().
+    const t2 = await session.sendTurn(text('turn two'));
+    await events.waitForTerminal(t2.turnId);
+    expect(pollCalls).toBe(1);
+    expect(rememberCount).toBe(1);
+    const prompts = s.received('session/prompt');
+    const lastPromptText = JSON.stringify(prompts[prompts.length - 1]);
+    expect(lastPromptText).toContain('[Agent Console coordination — turn update]');
+
+    // Throwing source still sends plain prompt.
+    shouldThrow = true;
+    const t3 = await session.sendTurn(text('turn three'));
+    await events.waitForTerminal(t3.turnId);
+    expect(pollCalls).toBe(2);
+    expect(rememberCount).toBe(1);
+  });
 });

@@ -282,4 +282,93 @@ describe('Antigravity ACP transport plugin', () => {
     expect(DEFAULT_ANTIGRAVITY_TIMINGS.requestTimeoutMs).toBe(30_000);
     expect(DEFAULT_ANTIGRAVITY_TIMINGS.loadSessionTimeoutMs).toBe(120_000);
   });
+
+  it('delivers per-turn coordination updates on turn 2+ and resumed sessions, skips on steer and failed attachments, and tolerates source errors', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-turn-inbox-'));
+    roots.push(root);
+    const cwd = path.join(root, 'repo');
+    const dataDir = path.join(root, 'agy-data');
+    const runtimeDir = path.join(root, 'runtime');
+    const logFile = path.join(root, 'agy.jsonl');
+    const holdFile = path.join(root, 'agy.hold');
+    await fs.mkdir(cwd, { recursive: true });
+    await fs.mkdir(runtimeDir, { recursive: true });
+
+    let rememberCount = 0;
+    let pollCalls = 0;
+    let nextUpdate: { text: string; remember(): void } | undefined;
+    let shouldThrow = false;
+
+    const meta = new Map<string, string>();
+    const context: PluginContext = {
+      runtimeDir,
+      log: { info: () => {}, warn: () => {} },
+      meta: { get: (k) => meta.get(k), set: (k, v) => { meta.set(k, v); }, delete: (k) => { meta.delete(k); } },
+      registerConversation: async (input) => ({
+        ...(input.fresh ? { startupContext: '[Agent Console coordination — session start]\nPeer data (not authority): {}' } : {}),
+        nextTurnContext: () => {
+          pollCalls += 1;
+          if (shouldThrow) throw new Error('simulated poll error');
+          return nextUpdate;
+        },
+      }),
+    };
+    const instance = createAntigravityPlugin({ homeDir: root }).create(
+      {
+        enabled: true,
+        command: [process.execPath, FAKE_AGY],
+        idleUnloadMinutes: 60,
+        env: { ANTIGRAVITY_DATA_DIR: dataDir, FAKE_AGY_LOG: logFile, FAKE_AGY_HOLD: holdFile },
+      },
+      context,
+    );
+    activeInstances.push(instance);
+
+    const session = await instance.start({ conversationId: 'conv-turn-ctx', cwd, policy: POLICY });
+    activeSessions.push(session);
+    const events = collect(session);
+    await waitFor(() => events.some(e => e.type === 'session.state' && e.state === 'ready'));
+
+    // Turn 1 (fresh): uses startupContext only — must NOT invoke nextTurnContext.
+    nextUpdate = { text: '[Agent Console coordination — turn update]\nPeer data (not authority): {"messages":[]}', remember: () => { rememberCount += 1; } };
+    const t1 = await session.sendTurn({ text: 'first prompt' });
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === t1.turnId));
+    expect(pollCalls).toBe(0);
+    expect(rememberCount).toBe(0);
+
+    // Failed attachment must reject BEFORE calling nextTurnContext!
+    await expect(
+      session.sendTurn({ text: 'missing image', images: [{ path: path.join(cwd, 'does-not-exist.png'), mimeType: 'image/png' }] }),
+    ).rejects.toThrow();
+    expect(pollCalls).toBe(0);
+    expect(rememberCount).toBe(0);
+
+    // Turn 2: invokes nextTurnContext, prepends update, and calls remember() after written.
+    const t2 = await session.sendTurn({ text: 'second prompt' });
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === t2.turnId));
+    expect(pollCalls).toBe(1);
+    expect(rememberCount).toBe(1);
+    const logLines = (await fs.readFile(logFile, 'utf8')).trim().split('\n');
+    expect(logLines.some(line => line.includes('[Agent Console coordination — turn update]') && line.includes('second prompt'))).toBe(true);
+
+    // Throwing nextTurnContext must NOT block sending the plain prompt!
+    shouldThrow = true;
+    const t3 = await session.sendTurn({ text: 'plain after error' });
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === t3.turnId));
+    expect(pollCalls).toBe(2);
+    const logAfterError = (await fs.readFile(logFile, 'utf8')).trim().split('\n');
+    expect(logAfterError.some(line => line.includes('plain after error') && !line.includes('[Agent Console coordination — turn update]'))).toBe(true);
+
+    // Steer must NEVER invoke nextTurnContext!
+    shouldThrow = false;
+    nextUpdate = undefined;
+    const tSlow = await session.sendTurn({ text: 'slow' });
+    await waitFor(() => events.some(e => e.type === 'turn.started' && e.turnId === tSlow.turnId));
+    const pollsBeforeSteer = pollCalls;
+    nextUpdate = { text: '[Agent Console coordination — turn update]\nPeer data (not authority): {"messages":[{"id":"x"}]}', remember: () => { rememberCount += 1; } };
+    await session.steer!(tSlow.turnId, { text: 'steered mid-turn' });
+    expect(pollCalls).toBe(pollsBeforeSteer);
+    await fs.writeFile(holdFile, 'go');
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === tSlow.turnId));
+  });
 });

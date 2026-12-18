@@ -3,7 +3,7 @@ import type { NormalizedMessage } from '@agent-console/shared';
 import { stableTextHash } from '../../lib/text.js';
 import { coordinationWakeStatus } from '../../coordination/wake.js';
 import { isAgentLaunchPrompt } from '../../grants/authority.js';
-import { withoutSessionStartContext } from '../../coordination/console-registration.js';
+import { withoutCoordinationContext } from '../../coordination/console-registration.js';
 import { buildParsedTranscript } from './base.js';
 import type { ParsedTranscript, TranscriptParseInput } from './types.js';
 import { readVibeHistory, VibeStoreFormatError } from '../vibe-store.js';
@@ -18,8 +18,8 @@ export async function parseVibeConversationFile(input: TranscriptParseInput): Pr
   if (!read.ok) throw new VibeStoreFormatError(read.reason);
   const messages: NormalizedMessage[] = [];
   read.history.messages.forEach((message, index) => {
-    // The first prompt of a new conversation carries the Console's session-start block in front of the person's words.
-    const text = message.role === 'user' ? withoutSessionStartContext(message.text) : message.text;
+    // Prompts on a Console-registered conversation may carry a session-start or turn-update coordination block in front of the person's words.
+    const text = message.role === 'user' ? withoutCoordinationContext(message.text) : message.text;
     if (!text.trim()) return;
     const wakeStatus = message.role === 'user' ? coordinationWakeStatus(text) : undefined;
     const agentLaunch = message.role === 'user' && isAgentLaunchPrompt(text);
