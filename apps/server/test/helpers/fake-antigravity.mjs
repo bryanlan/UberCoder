@@ -14,7 +14,7 @@ const logFile = process.env.FAKE_AGY_LOG;
 const holdFile = process.env.FAKE_AGY_HOLD;
 const dataDir = process.env.ANTIGRAVITY_DATA_DIR || path.join(process.env.HOME || '/tmp', '.gemini', 'antigravity-cli');
 
-const MODELS = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
+const MODELS = ['gemini-4-neon', 'gemini-helium', 'gemini-3.8-flash'];
 const THOUGHT_LEVELS_FOR = (model) => (model === 'gemini-3.8-flash' ? ['low', 'medium', 'high'] : ['low', 'medium', 'high', 'xhigh']);
 const MODES = ['default', 'accept-edits', 'plan'];
 

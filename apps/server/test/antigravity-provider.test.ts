@@ -129,7 +129,8 @@ describe('Antigravity conversation history', () => {
     expect([...parsed.projectPaths]).toEqual([path.resolve(projectPath)]);
     expect(visibleModelMatchesTarget('antigravity', { model: 'gemini-4-neon', effort: 'high' }, parsed.summary.model)).toBe(true);
     expect(visibleModelMatchesTarget('antigravity', { model: 'gemini-4-neon', effort: 'high' }, 'gemini-4-neon-high')).toBe(true);
-    expect(visibleModelMatchesTarget('antigravity', { model: 'gemini-4-hydrogen', effort: 'high' }, parsed.summary.model)).toBe(false);
+    expect(visibleModelMatchesTarget('antigravity', { model: 'gemini-helium', effort: 'high' }, parsed.summary.model)).toBe(false);
+    expect(visibleModelMatchesTarget('antigravity', { model: 'gemini-helium', effort: 'high' }, 'gemini-helium-high')).toBe(true);
   });
 
   it('strips the coordination session-start block and detects peer wakes', async () => {
@@ -142,9 +143,9 @@ describe('Antigravity conversation history', () => {
       cwd: projectPath,
       steps: [
         { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-11-28T15:00:00Z', content: `<USER_REQUEST>\n${block}\n\nFix the thing\n</USER_REQUEST>` },
-        { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-28T15:00:01Z', model: 'gemini-4-hydrogen-high', content: 'Done.' },
+        { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-28T15:00:01Z', model: 'gemini-helium-high', content: 'Done.' },
         { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-11-28T15:00:02Z', content: `<USER_REQUEST>\n${PEER_WAKE_PROMPT}\n</USER_REQUEST>` },
-        { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-28T15:00:03Z', model: 'gemini-4-hydrogen-high', content: 'Replied to peers.' },
+        { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-28T15:00:03Z', model: 'gemini-helium-high', content: 'Replied to peers.' },
       ],
     });
     const parsed = await parseAntigravityConversationFile({ filePath: file, provider: 'antigravity', projectSlug: 'demo', conversationRef: 'sess-2' });

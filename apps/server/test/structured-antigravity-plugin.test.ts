@@ -100,7 +100,7 @@ describe('Antigravity ACP transport plugin', () => {
     await waitFor(() => events.some(e => e.type === 'session.state' && e.state === 'ready'));
     expect(session.transcriptPath?.endsWith('transcript_full.jsonl')).toBe(true);
 
-    const { turnId } = await session.sendTurn({ text: 'tool check', model: 'gemini-4-hydrogen', effort: 'medium' });
+    const { turnId } = await session.sendTurn({ text: 'tool check', model: 'gemini-helium', effort: 'medium' });
     await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === turnId && e.status === 'completed'));
     expect(events.some(e => e.type === 'usage.updated' && e.contextUsedTokens === 1024 && e.contextMaxTokens === 1048576)).toBe(true);
     expect(events.some(e => e.type === 'item.completed' && e.kind === 'command')).toBe(true);
@@ -119,7 +119,7 @@ describe('Antigravity ACP transport plugin', () => {
     expect(resumedEvents.some(e => e.type === 'turn.started')).toBe(false);
 
     const rpcCalls = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
-    expect(rpcCalls.some(c => c.method === 'session/set_config_option' && c.params?.configId === 'model' && c.params?.value === 'gemini-4-hydrogen')).toBe(true);
+    expect(rpcCalls.some(c => c.method === 'session/set_config_option' && c.params?.configId === 'model' && c.params?.value === 'gemini-helium')).toBe(true);
     expect(rpcCalls.some(c => c.method === 'session/set_config_option' && c.params?.configId === 'thought_level' && c.params?.value === 'medium')).toBe(true);
   });
 
@@ -165,7 +165,7 @@ describe('Antigravity ACP transport plugin', () => {
     const initialRecord = JSON.parse(meta.get(antigravityTurnKey('conv-steer'))!) as { requestId: number };
 
     // First mid-turn steer (also pass a different model/effort to confirm mid-turn steer does not invoke set_config_option).
-    await session.steer!(turnId, { text: 'include STEER_1', model: 'gemini-4-hydrogen', effort: 'low' });
+    await session.steer!(turnId, { text: 'include STEER_1', model: 'gemini-helium', effort: 'low' });
     const afterFirstSteer = JSON.parse(meta.get(antigravityTurnKey('conv-steer'))!) as { requestId: number };
     expect(afterFirstSteer.requestId).toBeGreaterThan(initialRecord.requestId);
 

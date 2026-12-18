@@ -39,7 +39,7 @@ const LEVELS = {
   },
   google: {
     high: at('gemini-4-neon', 'Gemini 4 Neon', 'high'),
-    medium: at('gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'high'),
+    medium: at('gemini-helium', 'Gemini Helium', 'high'),
     low: at('gemini-3.8-flash', 'Gemini 3.8 Flash', 'high'),
   },
 };
@@ -93,7 +93,7 @@ function routeRole(vendor, providerFilter, requestedEffort) {
     anthropic: ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
     xai: ['grok-4.7', 'Grok 4.7'],
     mistral: ['glm-5.3', 'GLM-5.3'],
-    google: ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+    google: ['gemini-helium', 'Gemini Helium'],
   };
   const [model, label] = models[vendor];
   process.stdout.write(JSON.stringify({

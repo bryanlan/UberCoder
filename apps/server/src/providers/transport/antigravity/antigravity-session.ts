@@ -1,7 +1,7 @@
 // One Antigravity conversation as a `TransportSession`. The instance starts or adopts `agy acp`, runs the handshake
 // and hands over a ready session. This class turns ACP traffic into Console events.
 //
-// Antigravity ACP exposes `configOptions` with `model` (e.g. `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`),
+// Antigravity ACP exposes `configOptions` with `model` (e.g. `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium`),
 // `thought_level` (`low`, `medium`, `high`, `xhigh`), and `mode` (`default`, `accept-edits`, `plan`).
 
 import { randomUUID } from 'node:crypto';
