@@ -98,6 +98,12 @@ type PollResult = {
   latestHumanInput?: { id?: string };
 };
 
+function safeJson(value: unknown): string {
+  // Escape '<' so any text containing '</USER_REQUEST>' in authority, task state, or peer mail
+  // cannot prematurely close Antigravity's transcript extractor.
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
 function digestFields(result: PollResult): { assignment: PollResult['assignment']; assignmentState: string; authorityVersion: string; humanInputId?: string } {
   const assignment = {
     id: result.assignment.id,
@@ -110,20 +116,19 @@ function digestFields(result: PollResult): { assignment: PollResult['assignment'
   };
   return {
     assignment,
-    assignmentState: JSON.stringify({ assignment }),
-    authorityVersion: JSON.stringify(result.authority ?? []),
+    assignmentState: safeJson({ assignment }),
+    authorityVersion: safeJson(result.authority ?? []),
     humanInputId: result.latestHumanInput?.id,
   };
 }
 
 function formatPeerData(result: PollResult): string {
-  // Escape '<' so peer text containing '</USER_REQUEST>' cannot break Antigravity's transcript extractor.
-  return JSON.stringify({
+  return safeJson({
     mailNotice: result.mailNotice,
     supervisorInstructions: result.messages.filter(message => message.channel === 'supervisor'),
     workerReports: result.messages.filter(message => message.channel === 'worker'),
     messages: result.messages.filter(message => message.channel !== 'supervisor' && message.channel !== 'worker'),
-  }).replace(/</g, '\\u003c');
+  });
 }
 
 function formatCoordinationBody(
@@ -142,7 +147,7 @@ function formatCoordinationBody(
   const humanInput = options.includeHumanInput && humanInputId
     ? `Latest Console human message ID: ${humanInputId}. Use agent_grants list to read its recorded words when recording a grant.\n`
     : '';
-  const currentState = `Console current assignment state (backend-owned): ${JSON.stringify({ assignment, pendingMessageCount: result.pendingMessageCount })}\n`;
+  const currentState = `Console current assignment state (backend-owned): ${safeJson({ assignment, pendingMessageCount: result.pendingMessageCount })}\n`;
   const morePending = result.hasMore ? 'More pending; read with agent_coordination action:mail.\n' : '';
   return `${introduction}${authority}${humanInput}${currentState}${morePending}${PEER_DATA_LEAD}${formatPeerData(result)}`;
 }
@@ -192,12 +197,14 @@ function createTurnContextSource(service: CoordinationService, statePath: string
     if (!service.settings.enabled) return undefined;
     let result: PollResult;
     try {
-      const current = service.agentStatus(saved.assignmentId).assignment;
-      if (!current || current.status === 'finished') return undefined;
+      const status = service.agentStatus(saved.assignmentId);
+      if (!status.assignment) return undefined;
+      if (status.assignment.status === 'finished' && status.pendingMessageCount === 0) return undefined;
       result = service.poll(saved.assignmentId, true);
     } catch {
       return undefined;
     }
+    if (result.assignment.status === 'finished' && result.messages.length === 0) return undefined;
     const { assignmentState, authorityVersion, humanInputId } = digestFields(result);
     const authorityChanged = authorityVersion !== saved.authorityVersion;
     const humanInputChanged = Boolean(humanInputId && humanInputId !== saved.humanInputId);
