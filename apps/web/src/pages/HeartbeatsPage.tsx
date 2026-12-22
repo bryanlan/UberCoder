@@ -17,7 +17,7 @@ const stateStyles: Record<OperatorHeartbeat['state'], string> = {
   ended: 'bg-slate-700/60 text-slate-400', failed: 'bg-rose-500/15 text-rose-300',
 };
 const stateLabels: Record<OperatorHeartbeat['state'], string> = { scheduled: 'Scheduled', running: 'Running', ended: 'Ended', failed: 'Failed' };
-const modelLabels: Record<string, string> = { 'claude-opus-5-5': 'Opus 5.5', 'gemini-4-neon': 'Gemini 4 Neon' };
+const modelLabels: Record<string, string> = { 'claude-opus-5-6': 'Opus 5.6', 'claude-opus-5-5': 'Opus 5.5', 'gemini-4-neon': 'Gemini 4 Neon' };
 const creatorLabel = (creator: string) => creator === 'operator' ? 'You' : creator.length > 12 ? `Agent ${creator.slice(0, 8)}` : creator;
 const reasonLabels: Record<string, string> = {
   delivered: 'Delivered', verdict: 'Checker verdict', checker_verdict: 'Checker verdict, then ended', stopped: 'Stopped',

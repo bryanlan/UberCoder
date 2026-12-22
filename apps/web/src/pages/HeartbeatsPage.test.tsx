@@ -22,7 +22,7 @@ const events: HeartbeatEvent[] = [
   { seq: 1, runId: null, at, kind: 'skipped', detail: { reason: 'no_new_activity' } },
   { seq: 2, runId: null, at: at + 1000, kind: 'skipped', detail: { reason: 'no_new_activity' } },
   { seq: 3, runId: 'run-1', at: at + 2000, kind: 'fired', detail: {} },
-  { seq: 4, runId: 'run-1', at: at + 3000, kind: 'model', detail: { model: 'claude-opus-5-5', reason: 'claude_quota_healthy' } },
+  { seq: 4, runId: 'run-1', at: at + 3000, kind: 'model', detail: { model: 'claude-opus-5-6', reason: 'claude_quota_healthy' } },
   { seq: 5, runId: 'run-1', at: at + 4000, kind: 'delivered', detail: { round: 1, text: 'Bryan: are you on track?' } },
   { seq: 6, runId: 'run-1', at: at + 5000, kind: 'reply', detail: { round: 1, text: 'Yes, phase two is done.' } },
   { seq: 7, runId: 'run-1', at: at + 6000, kind: 'verdict', detail: { line: 'on track: phase two done', endHeartbeat: false } },
@@ -61,7 +61,7 @@ it('opens a history with the prompt, a grouped run with its model and verdict, a
   const detail = await screen.findByRole('region', { name: 'Heartbeat history' });
   expect(within(detail).getByText('Check the planner lead is on track.')).toBeInTheDocument();
   expect(await within(detail).findByText('Verdict: on track: phase two done')).toBeInTheDocument();
-  expect(within(detail).getByText('Checker model: Opus 5.5 · Claude quota healthy')).toBeInTheDocument();
+  expect(within(detail).getByText('Checker model: Opus 5.6 · Claude quota healthy')).toBeInTheDocument();
   expect(within(detail).getByText('Reply (round 1)')).toBeInTheDocument();
   expect(within(detail).getByText('You')).toBeInTheDocument();
   expect(within(detail).getByText('Skipped ×2 — No new activity since the last check')).toBeInTheDocument();

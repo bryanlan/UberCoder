@@ -8,7 +8,7 @@ import type { HeartbeatRun } from './store.js';
 export const CHECKER_TIMEOUT_MS = 15 * 60_000;
 const MAX_OUTPUT_LINE = 8192;
 const report = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('model'), model: z.enum(['claude-opus-5-5', 'gemini-4-neon']),
+  z.object({ kind: z.literal('model'), model: z.enum(['claude-opus-5-6', 'gemini-4-neon']),
     reason: z.enum(['claude_quota_healthy', 'claude_quota_unavailable', 'router_error', 'opus_quota_failure']) }),
   z.object({ kind: z.literal('failed'), reason: z.enum(['runtime_error', 'invalid_verdict', 'reply_timeout', 'delivery_blocked']) }),
   z.object({ kind: z.literal('verdict'), line: z.string().trim().min(1).max(1000)

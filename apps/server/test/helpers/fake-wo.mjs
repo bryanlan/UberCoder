@@ -25,7 +25,7 @@ const LEVELS = {
   },
   anthropic: {
     ultra: at('claude-fable-5-1', 'Claude Fable 5.1', 'xhigh'),
-    high: at('claude-opus-5-5', 'Claude Opus 5.5', 'xhigh'),
+    high: at('claude-opus-5-6', 'Claude Opus 5.6', 'xhigh'),
     medium: at('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'high'),
     low: at('claude-haiku-5-5', 'Claude Haiku 5.5', 'high'),
   },

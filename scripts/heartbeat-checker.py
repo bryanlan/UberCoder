@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-OPUS = 'claude-opus-5-5'
+OPUS = 'claude-opus-5-6'
 NEON = 'gemini-4-neon'
 REPLY_SECONDS = 180
 QUOTA_ERROR = re.compile(r'\b429\b|rate[_ -]?limit|quota|usage limit|hit your limit', re.I)

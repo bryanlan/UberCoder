@@ -21,7 +21,7 @@ test('Bryan opens Heartbeats from the header, reads a history and stops a schedu
   const events: HeartbeatEvent[] = [
     { seq: 1, runId: null, at: at - 60_000, kind: 'skipped', detail: { reason: 'turn_busy' } },
     { seq: 2, runId: 'run-1', at, kind: 'fired', detail: {} },
-    { seq: 3, runId: 'run-1', at: at + 2000, kind: 'model', detail: { model: 'claude-opus-5-5', reason: 'claude_quota_healthy' } },
+    { seq: 3, runId: 'run-1', at: at + 2000, kind: 'model', detail: { model: 'claude-opus-5-6', reason: 'claude_quota_healthy' } },
     { seq: 4, runId: 'run-1', at: at + 4000, kind: 'delivered', detail: { round: 1, text: 'Bryan: are you on track?' } },
     { seq: 5, runId: 'run-1', at: at + 60_000, kind: 'reply', detail: { round: 1, text: 'Phase two is done; starting phase three.' } },
     { seq: 6, runId: 'run-1', at: at + 70_000, kind: 'verdict', detail: { line: 'on track: phase two done', endHeartbeat: false } },

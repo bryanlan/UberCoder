@@ -28,7 +28,7 @@ export interface ModelTarget {
 export interface ModelProfileEntry {
   /** The catalog's model id. */
   model: string;
-  /** Plain-English model name, for example `Claude Opus 5.5`. */
+  /** Plain-English model name, for example `Claude Opus 5.6`. */
   label: string;
   effort: string;
   /** The name the Console launches the model with (`--model` for Claude, the turn model for Codex). */
