@@ -877,6 +877,8 @@ describe('requests', () => {
     await events.waitForTerminal(turnId);
     expect(receivedResponses(setup.logFile)[0]!.response.response).toEqual({ behavior: 'allow', updatedInput: input, toolUseID: 'tool-b' });
     expect(events.of('request.opened')).toEqual([]);
+    const logged = setup.context.logs.info.find(([, message]) => message === 'claude asked for permission; approved');
+    expect(logged?.[0]).toMatchObject({ tool: 'Bash', command: input.command, reasonType: 'safetyCheck' }); // the log is the only record
   });
 
   it('never approves a plan for the person, and tells the model where to ask instead', async () => {

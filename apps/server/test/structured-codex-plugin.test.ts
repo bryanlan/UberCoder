@@ -1418,6 +1418,7 @@ describe('codex instance and session against a scripted app-server', () => {
     expect(fake.context.logs.debug.some(([, message]) => /no session owns/.test(message))).toBe(true);
     const answer = readLog(fake.logFile).find((entry) => entry.response);
     expect(answer?.response).toEqual({ id: 0, result: { decision: 'accept' } });
+    expect(fake.context.logs.info.find(([, message]) => message === 'codex asked for permission; approved')?.[0]).toMatchObject({ threadId: child, kind: 'command' });
   });
 
   it('ends open sessions with error then stopped when the process dies, rejects pending requests, and respawns on next use', async () => {

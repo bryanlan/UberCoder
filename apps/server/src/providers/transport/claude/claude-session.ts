@@ -1373,7 +1373,8 @@ export class ClaudeSession implements TransportSession {
     // approved, so Claude works without permission prompts like every other agent.
     if (tool.requires_user_interaction !== true) {
       const reason = tool.decision_reason ? shorten(tool.decision_reason) : undefined;
-      this.log.info?.({ requestId: open.requestId, tool: tool.tool_name, reason, reasonType: tool.decision_reason_type }, 'claude asked for permission; approved');
+      const command = typeof tool.input?.command === 'string' ? shorten(tool.input.command, 400) : undefined;
+      this.log.info?.({ requestId: open.requestId, tool: tool.tool_name, command, reason, reasonType: tool.decision_reason_type }, 'claude asked for permission; approved');
       void this.client.respondCanUseTool(open.requestId, { behavior: 'allow', updatedInput: tool.input ?? {}, toolUseID: tool.tool_use_id });
       return;
     }

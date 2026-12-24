@@ -825,7 +825,7 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
         if (session) return session.handleServerRequest(method, params, request.id, request.hold);
         // A subagent thread asked. It is not a Console conversation, but the request must still be answered.
         this.countUnknown(method, threadId, 'serverRequests');
-        return answerServerRequest(method, params).result;
+        return this.answerUnowned(method, params, request.id);
       });
     }
     client.handleRequest('currentTime/read', () => ({ currentTimeAt: Math.floor(Date.now() / 1000) }));
@@ -978,11 +978,18 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
         continue;
       }
       try {
-        await client.replyToServerRequest(id, answerServerRequest(method, params).result);
+        await client.replyToServerRequest(id, this.answerUnowned(method, params, id));
       } catch (error) {
         this.log.warn({ method, error: error instanceof Error ? error.message : String(error) }, 'answering a request that arrived while no backend was connected failed');
       }
     }
+  }
+
+  /** The answer to a request no open session takes. An approval is logged, as a session logs its own. */
+  private answerUnowned(method: string, params: unknown, id: string | number): unknown {
+    const { approved, kind, summary, result } = answerServerRequest(method, params);
+    if (approved) this.log.info?.({ requestId: String(id), kind, summary, threadId: threadIdOf(method, params) }, 'codex asked for permission; approved');
+    return result;
   }
 
   /** Writes how far into the host's output this backend has read, so the next one replays only what it has not seen. */
