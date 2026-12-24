@@ -5,8 +5,8 @@
 // the scratch project) with `structuredSessions.claude.enabled`, then drives ONE structured Claude conversation through the HTTP
 // API the web client uses: bind, send, transcript and index, coordination hook and MCP, steer, Stop, an AskUserQuestion
 // answered through the card route, a command the CLI's own delete check asks about (approved: the request log must hold
-// "claude asked for permission; approved" for step g2) and a plan approval (never given for the person), an image turn, a live model/effort switch, manual sleep and restore, a graceful backend
-// restart while idle (k1) and during a running turn (k2: the `claude` process, held by its session host, survives it; the
+// "claude asked for permission; approved" for step g2) and a plan approval (never given for the person), an image turn, a
+// live model/effort switch, manual sleep and restore, a graceful backend restart while idle (k1) and during a running turn (k2: the `claude` process, held by its session host, survives it; the
 // turn is re-adopted, Stop interrupts it and ends its command within 5 s, a message sent meanwhile steers it, the next message completes
 // on the same process and every turn ends exactly once), a screenshot-sized image over
 // 5 MB (l) and release (m). Real Claude turns run with the host's subscription login and the hooks already installed in Bryan's
@@ -48,7 +48,7 @@ const PROMPTS = {
   steer: 'Stop counting now and reply with the single word STEERED.',
   question: 'Use the AskUserQuestion tool to ask me which color I prefer, with options red and blue. After I answer, reply with exactly the single word of the color I chose.',
   deleteCheck: `Run exactly this shell command, unchanged and in one call: ${DELETE_CHECK_COMMAND}\nIf it printed CLEARED, reply with exactly the single word SWEPT. If it was refused, reply with exactly the single word REFUSED.`,
-  plan: 'This is a test of the ExitPlanMode tool. Call ExitPlanMode once with the plan "Print hello". Do not call any other tool. If the plan was approved, reply with exactly the single word GRANTED. If it was not approved, reply with exactly the single word UNAPPROVED.',
+  plan: 'This is a test of plan mode. Call EnterPlanMode, then write the one-line plan "Print hello" to the plan file you are told about, then call ExitPlanMode once. Ask nothing and do nothing else. If the plan was approved, reply with exactly the single word GRANTED. If it was not approved, reply with exactly the single word UNAPPROVED.',
   image: 'What color is the attached image? Reply with one word.',
   bigImage: 'What is the dominant color of the attached image? Reply with one word.',
   medium: 'Reply with the single word MODEL.',
@@ -63,14 +63,14 @@ const TURN_TIMEOUT_MS = 240_000;
 const claudeVersion = (() => { try { return execFileSync('claude', ['--version'], { encoding: 'utf8' }).trim(); } catch { return 'unknown'; } })();
 const kit = await createProofKit({
   script: 'scripts/prove-structured-claude.mjs', rootPrefix: 'console-structured-claude-proof', evidenceSubdir: 'structured-claude-proof',
-  expectedSteps: 14, extraEvidence: { claudeVersion, sessionId: null, nativeSessionId: null, models: {} },
+  expectedSteps: 16, extraEvidence: { claudeVersion, sessionId: null, nativeSessionId: null, models: {} },
 });
 const { evidence, say, finding, call, api, wait, alive, pgrep, step } = kit;
 say(claudeVersion);
 
 kit.writeConfig(config => {
   // The lane under test is Claude's. Both lanes default to on, so the Codex lane is switched off by name.
-  config.structuredSessions = { codex: { enabled: false }, grok: { enabled: false }, vibe: { enabled: false }, claude: { enabled: true, command: ['claude'], idleUnloadMinutes: 60, env: {} } };
+  config.structuredSessions = { codex: { enabled: false }, grok: { enabled: false }, vibe: { enabled: false }, antigravity: { enabled: false }, claude: { enabled: true, command: ['claude'], idleUnloadMinutes: 60, env: {} } };
 });
 
 // ---- where Claude keeps the transcript ---------------------------------------------------------------------
@@ -506,6 +506,11 @@ try {
     const results = toolResultsSince(skip).filter(block => uses.some(use => use.id === block.tool_use_id)).map(resultText);
     assert.ok(results.some(text => /nobody has approved it/.test(text)), `The model must be told why (saw ${JSON.stringify((results[0] ?? '').slice(0, 160))}).`);
     values.toolResult = results[0].slice(0, 160);
+    // The CLI keeps plan files in one folder for all projects: remove the one this step wrote.
+    const plans = path.join(claudeConfigDir, 'plans') + path.sep;
+    const written = toolUsesSince(skip, 'Write').map(use => path.resolve(kit.project, String(use.input?.file_path ?? ''))).filter(file => file.startsWith(plans));
+    for (const file of written) fs.rmSync(file, { force: true });
+    values.planFilesRemoved = written.length;
   });
 
   await step('h', 'image: an attached PNG reaches the model as an image block', async values => {
