@@ -56,7 +56,7 @@ import {
   CodexAppServerSession,
   CODEX_CAPABILITIES,
   DEFAULT_TIMINGS,
-  declinedServerRequest,
+  answerServerRequest,
   pendingQuestions,
   sandboxModeFor,
   toTransportError,
@@ -825,7 +825,7 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
         if (session) return session.handleServerRequest(method, params, request.id, request.hold);
         // A subagent thread asked. It is not a Console conversation, but the request must still be answered.
         this.countUnknown(method, threadId, 'serverRequests');
-        return declinedServerRequest(method, params).result;
+        return answerServerRequest(method, params).result;
       });
     }
     client.handleRequest('currentTime/read', () => ({ currentTimeAt: Math.floor(Date.now() / 1000) }));
@@ -932,7 +932,7 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
   /**
    * Reads what the host buffered while no backend was connected and settles the server requests in it. A request that is not
    * resolved later in the replay is still open in the app-server: a question is written down so its thread can hold it (when the
-   * thread is resumed) and an approval or elicitation is declined now, as it would have been had a backend been listening. A
+   * thread is resumed) and an approval or elicitation is answered now, as it would have been had a backend been listening. A
    * request that was resolved is forgotten. Turn lifecycle is not read from here: the thread's own state is (see
    * {@link CodexAppServerSession.adopt}), which also covers a replay that no longer reaches back far enough.
    */
@@ -978,9 +978,9 @@ export class CodexAppServerInstance implements TransportInstance, CodexSessionHo
         continue;
       }
       try {
-        await client.replyToServerRequest(id, declinedServerRequest(method, params).result);
+        await client.replyToServerRequest(id, answerServerRequest(method, params).result);
       } catch (error) {
-        this.log.warn({ method, error: error instanceof Error ? error.message : String(error) }, 'declining a request that arrived while no backend was connected failed');
+        this.log.warn({ method, error: error instanceof Error ? error.message : String(error) }, 'answering a request that arrived while no backend was connected failed');
       }
     }
   }

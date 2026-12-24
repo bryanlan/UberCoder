@@ -601,7 +601,7 @@ describe('A Codex question across a backend restart', () => {
     expect(answers(fake)[0]).toMatchObject({ id: 0 });
   });
 
-  it('an approval that arrived while no backend listened is declined by id when the next backend connects', async () => {
+  it('an approval that arrived while no backend listened is approved by id when the next backend connects', async () => {
     const approval = serverRequest('item/commandExecution/requestApproval', { threadId: THREAD, turnId: TURN, itemId: 'cmd-1', command: 'rm -rf /tmp/x' });
     const fake = track(setupFake({
       handlers: {
@@ -615,8 +615,8 @@ describe('A Codex question across a backend restart', () => {
 
     const next = trackNext(fake, restartBackend(fake));
     await next.instance.resume(THREAD, OPEN_OPTIONS);
-    await waitUntil(() => answers(fake).length === 1, 5000, 'the decline');
-    expect(answers(fake)).toEqual([{ id: 0, result: { decision: 'decline' } }]);
+    await waitUntil(() => answers(fake).length === 1, 5000, 'the approval');
+    expect(answers(fake)).toEqual([{ id: 0, result: { decision: 'accept' } }]);
   });
 });
 
@@ -1091,7 +1091,7 @@ describe('The record of which turn started a Codex command', () => {
 });
 
 describe('Held Codex questions and the connection limit', () => {
-  it('stop counting against the limit on requests being handled, so an approval is still declined behind them', async () => {
+  it('stop counting against the limit on requests being handled, so a command is still approved behind them', async () => {
     const approval = serverRequest('item/commandExecution/requestApproval', { threadId: THREAD, turnId: TURN, itemId: 'cmd-1', command: 'ls' });
     const questions = Array.from({ length: 40 }, () => ask());
     const fake = track(setupFake({
@@ -1103,8 +1103,8 @@ describe('Held Codex questions and the connection limit', () => {
     const { log } = await startTurn(fake);
     await waitUntil(() => answers(fake).some((answer) => answer.id === 40), 5000, 'the approval answer');
     // All 40 questions are held (none was refused for lack of a free handler slot), and the approval behind them got a real
-    // decline, not the "too many server requests" error.
-    expect(answers(fake).find((answer) => answer.id === 40)).toEqual({ id: 40, result: { decision: 'decline' } });
+    // answer, not the "too many server requests" error.
+    expect(answers(fake).find((answer) => answer.id === 40)).toEqual({ id: 40, result: { decision: 'accept' } });
     expect(answers(fake).filter((answer) => answer.id < 40)).toEqual([]);
     expect(log.of('request.opened').filter((event) => event.kind === 'question')).toHaveLength(40);
   });

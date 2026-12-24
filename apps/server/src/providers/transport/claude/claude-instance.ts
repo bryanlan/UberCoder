@@ -195,8 +195,9 @@ export function buildClaudeArgv(input: {
     '--output-format', 'stream-json',
     '--verbose',
     '--input-format', 'stream-json',
-    // The Console decides what the agent may do; this keeps the CLI from prompting for anything but the few things
-    // that always ask (AskUserQuestion, explicit ask rules), which arrive as `can_use_tool` control requests.
+    // This keeps the CLI from prompting for anything but the few things that always ask (AskUserQuestion, plan approval,
+    // explicit ask rules, its own delete check). Those arrive as `can_use_tool` control requests; the session approves the
+    // permission ones, so Claude works without prompts like every other agent.
     '--dangerously-skip-permissions',
     '--permission-prompt-tool', 'stdio',
     ...(input.model ? ['--model', input.model] : []),

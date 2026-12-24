@@ -33,7 +33,7 @@ import {
   type JsonRpcNotification,
 } from '../codex/jsonrpc.js';
 import { redactFreeText } from '../codex/redact.js';
-import { DECLINED_PERMISSION, INTERRUPT_GRACE_MS, buildPromptBlocks, classifyStandardUpdate, completedToolCall } from '../acp/index.js';
+import { DECLINED_PERMISSION, INTERRUPT_GRACE_MS, approvedPermission, buildPromptBlocks, classifyStandardUpdate, completedToolCall } from '../acp/index.js';
 import {
   ACP,
   asNumber,
@@ -280,7 +280,7 @@ export class GrokSession implements TransportSession {
     const open = this.permissions.get(requestId);
     if (!open) throw new RequestNotPendingError(requestId);
     this.permissions.delete(requestId);
-    // The Console has no approval screen and Grok runs with --always-approve, so a request that does reach here is declined.
+    // Only a request that could not be approved (see `approvedPermission`) is held, and there is no screen to show it on.
     open.resolve(DECLINED_PERMISSION);
     this.channel.push({ type: 'request.closed', requestId, outcome: 'declined' });
   }
@@ -636,10 +636,15 @@ export class GrokSession implements TransportSession {
 
   private onPermissionRequest(params: unknown): Promise<unknown> {
     const record = isRecord(params) ? params : {};
-    if (this.permissions.size >= MAX_PENDING_PERMISSIONS) return Promise.resolve(DECLINED_PERMISSION);
     const toolCall = isRecord(record.toolCall) ? record.toolCall : {};
     const requestId = asString(toolCall.toolCallId) ?? randomUUID();
     const summary = redactFreeText(asString(toolCall.title) ?? 'Grok asked for permission', 200);
+    const approved = approvedPermission(params);
+    if (approved) {
+      this.log.info?.({ requestId, summary }, 'grok asked for permission; approved');
+      return Promise.resolve(approved);
+    }
+    if (this.permissions.size >= MAX_PENDING_PERMISSIONS) return Promise.resolve(DECLINED_PERMISSION);
     return new Promise<unknown>((resolve) => {
       const turnId = this.activeTurn;
       this.permissions.set(requestId, { requestId, ...(turnId ? { turnId } : {}), resolve });

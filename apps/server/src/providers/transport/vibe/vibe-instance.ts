@@ -10,7 +10,7 @@
 // A new workspace is untrusted, and Vibe then skips the project's AGENTS.md. The Console opens only directories the
 // person configured, so after `session/new` and `session/load` (not after an attach-only adopt) an untrusted workspace
 // is trusted with `_trust/decision` `trust_cwd` and the current model is set again so Vibe rebuilds its instructions.
-// Mode is set to `auto-approve` on those same opens. The Console has no approval screen.
+// Mode is set to `auto-approve` on those same opens. A permission request that still arrives is approved.
 
 import fs from 'node:fs';
 import os from 'node:os';

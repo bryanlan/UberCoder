@@ -272,11 +272,21 @@ describe('Grok plugin: turns', () => {
     expect(failTerminal).toMatchObject({ status: 'failed', failure: { class: 'provider_error' } });
   });
 
-  it('declines a permission request the agent raises, and tells the agent it was cancelled', async () => {
+  it('approves a permission request the agent raises, without asking the person', async () => {
     const s = fresh();
     const session = s.track(await s.instance.start(s.open()));
     const events = new EventLog(session);
     const { turnId } = await session.sendTurn(text('needs permission'));
+    await events.waitForTerminal(turnId);
+    expect(s.received('agent-saw-permission-outcome')[0]!.params).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(events.of('request.opened')).toEqual([]);
+  });
+
+  it('never approves a plan for the person', async () => {
+    const s = fresh();
+    const session = s.track(await s.instance.start(s.open()));
+    const events = new EventLog(session);
+    const { turnId } = await session.sendTurn(text('needs permission to leave plan mode'));
     const opened = await events.waitForType('request.opened');
     expect(opened).toMatchObject({ requestId: 'perm-1', kind: 'permission', summary: 'Run rm -rf build', turnId });
     await session.respond('perm-1', { decision: 'decline' });

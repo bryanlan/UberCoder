@@ -276,32 +276,36 @@ export function itemTitle(item: CodexThreadItem): string | undefined {
 type RequestKind = Extract<TransportEvent, { type: 'request.opened' }>['kind'];
 
 /**
- * Approvals and elicitations have no UI: every such server request that still arrives under the `never` policy
- * is declined at once. A `requestUserInput` question is declined here only when it cannot be shown (see
- * `pendingQuestions`); otherwise the session holds it open until `respond()`. Each method has its own answer
- * shape (the permissions request has no `decision`).
+ * Every agent runs without permission prompts: an approval that still arrives under the `never` policy is approved at once,
+ * for this one time. An elicitation asks a person for something the Console cannot show, so it is declined. A
+ * `requestUserInput` question is declined here only when it cannot be shown (see `pendingQuestions`); otherwise the session
+ * holds it open until `respond()`. Each method has its own answer shape (the permissions request has no `decision`).
  */
-export function declinedServerRequest(method: string, params: unknown): { kind: RequestKind; summary: string; result: unknown } {
+export function answerServerRequest(method: string, params: unknown): { kind: RequestKind; summary: string; approved: boolean; result: unknown } {
   const request = (isRecord(params) ? params : {}) as Record<string, unknown>;
   switch (method as keyof CodexServerRequestMap) {
     case 'item/tool/requestUserInput': {
       const first = Array.isArray(request.questions) ? (request.questions[0] as { header?: unknown; question?: unknown } | undefined) : undefined;
       const text = [asString(first?.header), asString(first?.question)].filter(Boolean).join(': ');
-      return { kind: 'question', summary: shorten(text || 'Codex asked a question.'), result: { answers: {} } };
+      return { kind: 'question', summary: shorten(text || 'Codex asked a question.'), approved: false, result: { answers: {} } };
     }
     case 'mcpServer/elicitation/request':
       return {
         kind: 'mcp',
         summary: shorten(`${asString(request.serverName) ?? 'An MCP server'}: ${asString(request.message) ?? asString(request.mode) ?? 'elicitation'}`),
+        approved: false,
         result: { action: 'decline', content: null, _meta: null },
       };
     case 'item/commandExecution/requestApproval':
-      return { kind: 'command', summary: shorten(asString(request.command) ?? asString(request.reason) ?? 'Command approval'), result: { decision: 'decline' } };
+      return { kind: 'command', summary: shorten(asString(request.command) ?? asString(request.reason) ?? 'Command approval'), approved: true, result: { decision: 'accept' } };
     case 'item/fileChange/requestApproval':
-      return { kind: 'file_change', summary: shorten(asString(request.reason) ?? asString(request.grantRoot) ?? 'File change approval'), result: { decision: 'decline' } };
-    case 'item/permissions/requestApproval':
-      // An empty grant approves nothing.
-      return { kind: 'permission', summary: shorten(asString(request.reason) ?? 'Permission approval'), result: { permissions: {}, scope: 'turn' } };
+      return { kind: 'file_change', summary: shorten(asString(request.reason) ?? asString(request.grantRoot) ?? 'File change approval'), approved: true, result: { decision: 'accept' } };
+    case 'item/permissions/requestApproval': {
+      // The grant is what was asked for: an empty one approves nothing.
+      const asked = isRecord(request.permissions) ? request.permissions : {};
+      const permissions = Object.fromEntries(['network', 'fileSystem'].flatMap((key) => (asked[key] == null ? [] : [[key, asked[key]]])));
+      return { kind: 'permission', summary: shorten(asString(request.reason) ?? 'Permission approval'), approved: true, result: { permissions, scope: 'turn' } };
+    }
     default:
       throw new Error(`No answer is defined for server request ${method}`);
   }
@@ -856,7 +860,7 @@ export class CodexAppServerSession implements TransportSession {
 
   /**
    * Answers a server request for this thread. A question the person can see is held open (the reply is a promise
-   * that `respond()` settles); everything else is declined at once, because there is no approval UI.
+   * that `respond()` settles); everything else is answered at once (see `answerServerRequest`).
    */
   handleServerRequest(method: string, params: unknown, rpcId: string | number, hold?: () => void): unknown {
     const requestId = String(rpcId);
@@ -868,7 +872,11 @@ export class CodexAppServerSession implements TransportSession {
         return this.openQuestion(rpcId, params, questions);
       }
     }
-    const answer = declinedServerRequest(method, params);
+    const answer = answerServerRequest(method, params);
+    if (answer.approved) {
+      this.host.log.info?.({ requestId, kind: answer.kind, summary: answer.summary, threadId: this.nativeSessionId }, 'codex asked for permission; approved');
+      return answer.result;
+    }
     this.channel.push({ type: 'request.opened', requestId, kind: answer.kind, summary: answer.summary });
     this.channel.push({ type: 'request.closed', requestId, outcome: 'declined' });
     return answer.result;
@@ -877,7 +885,7 @@ export class CodexAppServerSession implements TransportSession {
   private openQuestion(rpcId: JsonRpcId, params: unknown, questions: PendingQuestion[]): Promise<unknown> {
     const requestId = String(rpcId);
     const turnId = asString((params as { turnId?: unknown }).turnId);
-    const summary = declinedServerRequest('item/tool/requestUserInput', params).summary;
+    const summary = answerServerRequest('item/tool/requestUserInput', params).summary;
     const reply = new Promise<unknown>((settle) => {
       this.openQuestions.set(requestId, { turnId, questionIds: questions.map((question) => question.id), settle });
     });
@@ -895,7 +903,7 @@ export class CodexAppServerSession implements TransportSession {
     const requestId = String(record.id);
     if (this.openQuestions.has(requestId)) return;
     const turnId = record.turnId ?? asString((record.params as { turnId?: unknown } | undefined)?.turnId);
-    const summary = declinedServerRequest('item/tool/requestUserInput', record.params).summary;
+    const summary = answerServerRequest('item/tool/requestUserInput', record.params).summary;
     this.openQuestions.set(requestId, { turnId, questionIds: questions.map((question) => question.id), settle: () => undefined, rawId: record.id });
     this.channel.push({ type: 'request.opened', requestId, kind: 'question', summary, ...(turnId ? { turnId } : {}), questions, replay: true });
   }

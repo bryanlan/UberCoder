@@ -169,7 +169,7 @@ async function runPrompt(id, params) {
   if (text.includes('permission')) {
     const outcome = await askClient('session/request_permission', {
       sessionId: session.id,
-      toolCall: { toolCallId: 'perm-1', title: 'Run rm -rf build' },
+      toolCall: { toolCallId: 'perm-1', title: 'Run rm -rf build', kind: text.includes('plan mode') ? 'switch_mode' : 'execute' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
     });
     log({ method: 'agent-saw-permission-outcome', params: outcome });

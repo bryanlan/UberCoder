@@ -74,6 +74,14 @@ function chunk(sessionId, kind, text) {
   notify('session/update', { sessionId, update: { sessionUpdate: kind, content: { type: 'text', text } } });
 }
 
+const pendingClientRequests = new Map();
+let clientRequestId = 0;
+function askClient(method, params) {
+  clientRequestId += 1;
+  const id = `agent-${clientRequestId}`;
+  return new Promise((resolve) => { pendingClientRequests.set(id, resolve); send({ id, method, params }); });
+}
+
 function endTurn(id, session, stopReason) {
   session.working = false;
   clearInterval(session.holdTimer);
@@ -84,7 +92,7 @@ function endTurn(id, session, stopReason) {
   session.promptId = undefined;
 }
 
-function runPrompt(id, params) {
+async function runPrompt(id, params) {
   const session = resident.get(params.sessionId);
   if (!session) { fail(id, -32602, 'unknown session'); return; }
   const blocks = params.prompt ?? [];
@@ -109,6 +117,14 @@ function runPrompt(id, params) {
     session.promptId = undefined;
     fail(id, 429, 'RESOURCE_EXHAUSTED: Google AI Pro quota exceeded');
     return;
+  }
+  if (text.includes('permission')) {
+    const outcome = await askClient('session/request_permission', {
+      sessionId: session.id,
+      toolCall: { toolCallId: 'perm-1', title: 'Run rm -rf build', kind: text.includes('plan mode') ? 'switch_mode' : 'execute' },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+    });
+    log({ method: 'agent-saw-permission-outcome', params: outcome });
   }
   if (text.includes('tool')) {
     chunk(session.id, 'agent_thought_chunk', 'thinking');
@@ -145,6 +161,11 @@ rl.on('line', (line) => {
   if (!line.trim()) return;
   let message;
   try { message = JSON.parse(line); } catch { return; }
+  if (message.method === undefined) {
+    const resolve = pendingClientRequests.get(message.id);
+    if (resolve) { pendingClientRequests.delete(message.id); resolve(message.result ?? message.error); }
+    return;
+  }
   log({ method: message.method, params: message.params, jsonrpc: message.jsonrpc });
   const { id, method, params = {} } = message;
   switch (method) {

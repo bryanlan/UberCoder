@@ -15,7 +15,7 @@ import {
   buildTurnStartParams,
   CodexAppServerSession,
   DEFAULT_TIMINGS,
-  declinedServerRequest,
+  answerServerRequest,
   itemKind,
   itemTitle,
   sandboxPolicyFor,
@@ -360,9 +360,9 @@ describe('codex request building', () => {
     expect(itemKind({ type: 'plan' } as never)).toBe('other');
     expect(itemTitle(userMessageItem('u', 'x') as never)).toBe('userMessage');
     expect(itemTitle(commandItem('c', 'p', 'inProgress', 'curl -H "Authorization: Bearer abcdefghijklmnop" x') as never)).toContain('Bearer [REDACTED]');
-    expect(declinedServerRequest('item/permissions/requestApproval', {}).result).toEqual({ permissions: {}, scope: 'turn' });
-    expect(declinedServerRequest('item/fileChange/requestApproval', {}).result).toEqual({ decision: 'decline' });
-    expect(() => declinedServerRequest('item/tool/call', {})).toThrow();
+    expect(answerServerRequest('item/permissions/requestApproval', { permissions: { network: { enabled: true }, fileSystem: null } }).result).toEqual({ permissions: { network: { enabled: true } }, scope: 'turn' });
+    expect(answerServerRequest('item/fileChange/requestApproval', {}).result).toEqual({ decision: 'accept' });
+    expect(() => answerServerRequest('item/tool/call', {})).toThrow();
   });
 });
 
@@ -1345,7 +1345,7 @@ describe('codex instance and session against a scripted app-server', () => {
     ]);
   });
 
-  it('answers every server request with a decline and records request events', async () => {
+  it('approves permission requests, declines what it cannot show, and records only the declined ones', async () => {
     const fake = track(
       setupFake(
         turnScenario([
@@ -1370,16 +1370,16 @@ describe('codex instance and session against a scripted app-server', () => {
     const byId = new Map(responses.map((response) => [response.id as number, response]));
     expect(byId.get(0)).toEqual({ id: 0, result: { answers: {} } });
     expect(byId.get(1)).toEqual({ id: 1, result: { action: 'decline', content: null, _meta: null } });
-    expect(byId.get(2)).toEqual({ id: 2, result: { decision: 'decline' } });
-    expect(byId.get(3)).toEqual({ id: 3, result: { decision: 'decline' } });
-    expect(byId.get(4)).toEqual({ id: 4, result: { permissions: {}, scope: 'turn' } });
+    expect(byId.get(2)).toEqual({ id: 2, result: { decision: 'accept' } });
+    expect(byId.get(3)).toEqual({ id: 3, result: { decision: 'accept' } });
+    expect(byId.get(4)).toEqual({ id: 4, result: { permissions: { network: {} }, scope: 'turn' } });
     expect(byId.get(5)).toMatchObject({ id: 5, error: { code: -32601 } }); // dynamic tool calls are not supported
     expect(byId.get(6)).toMatchObject({ id: 6, result: { currentTimeAt: expect.any(Number) } });
 
     const opened = log.of('request.opened');
-    expect(opened.map((event) => [event.requestId, event.kind])).toEqual([['0', 'question'], ['1', 'mcp'], ['2', 'command'], ['3', 'file_change'], ['4', 'permission']]);
+    expect(opened.map((event) => [event.requestId, event.kind])).toEqual([['0', 'question'], ['1', 'mcp']]);
     expect(opened[0]?.summary).toBe('Pick one: Strict or flexible?');
-    expect(log.of('request.closed')).toEqual(['0', '1', '2', '3', '4'].map((requestId) => ({ type: 'request.closed', requestId, outcome: 'declined' })));
+    expect(log.of('request.closed')).toEqual(['0', '1'].map((requestId) => ({ type: 'request.closed', requestId, outcome: 'declined' })));
     // respond() after the fact reaches nobody, and says so.
     await expect(session.respond('0', { decision: 'cancel' })).rejects.toBeInstanceOf(RequestNotPendingError);
   });
@@ -1417,7 +1417,7 @@ describe('codex instance and session against a scripted app-server', () => {
     expect(fake.instance.unknownThreadFrames.byMethod.get('item/completed')).toBe(1);
     expect(fake.context.logs.debug.some(([, message]) => /no session owns/.test(message))).toBe(true);
     const answer = readLog(fake.logFile).find((entry) => entry.response);
-    expect(answer?.response).toEqual({ id: 0, result: { decision: 'decline' } });
+    expect(answer?.response).toEqual({ id: 0, result: { decision: 'accept' } });
   });
 
   it('ends open sessions with error then stopped when the process dies, rejects pending requests, and respawns on next use', async () => {

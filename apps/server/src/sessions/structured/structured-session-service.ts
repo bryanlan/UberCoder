@@ -1292,7 +1292,8 @@ export class StructuredSessionService {
           this.openQuestion(state, event);
           return;
         }
-        // There is no approval UI: decline anything else, then record it. What it asked stays in the server log; the owner's
+        // The transports approve permission requests themselves. What still arrives cannot be shown: decline it, then record it.
+        // What it asked stays in the server log; the owner's
         // conversation log gets a fixed line for a question and a short line for the rest.
         void state.transport.respond(event.requestId, { decision: 'decline' }).catch((error: unknown) => {
           if (error instanceof RequestNotPendingError) return; // withdrawn before the decline reached it

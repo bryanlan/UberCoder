@@ -257,7 +257,7 @@ describe('Codex questions', () => {
     expect(log.of('request.closed')).toEqual([{ type: 'request.closed', requestId: '0', outcome: 'declined' }]);
   });
 
-  it('keeps declining approvals and elicitations while a question is open', async () => {
+  it('keeps approving commands and declining elicitations while a question is open', async () => {
     const fake = track(setupFake(scenario([
       turnStarted(THREAD, TURN),
       ask([QUESTION]),
@@ -265,15 +265,15 @@ describe('Codex questions', () => {
       serverRequest('mcpServer/elicitation/request', { threadId: THREAD, turnId: TURN, serverName: 'gmail', mode: 'form', message: 'Allow sending?', requestedSchema: {}, _meta: null }),
     ])));
     const { session, log } = await startTurn(fake);
-    await waitUntil(() => answers(fake).length === 2, 5000, 'the two declines');
+    await waitUntil(() => answers(fake).length === 2, 5000, 'the two answers');
 
     expect(answers(fake)).toEqual([
-      { id: 1, result: { decision: 'decline' } },
+      { id: 1, result: { decision: 'accept' } },
       { id: 2, result: { action: 'decline', content: null, _meta: null } },
     ]);
-    expect(log.of('request.opened').map((event) => [event.requestId, event.kind])).toEqual([['0', 'question'], ['1', 'command'], ['2', 'mcp']]);
+    expect(log.of('request.opened').map((event) => [event.requestId, event.kind])).toEqual([['0', 'question'], ['2', 'mcp']]);
     // The question is still waiting.
-    expect(log.of('request.closed').map((event) => event.requestId)).toEqual(['1', '2']);
+    expect(log.of('request.closed').map((event) => event.requestId)).toEqual(['2']);
     await session.respond('0', { decision: 'answer', answers: { schema_preference: ['UI flexibility'] } });
     await waitUntil(() => answers(fake).length === 3, 5000, 'the answer');
   });

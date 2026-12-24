@@ -12,8 +12,9 @@
 //     frame whose uuids all belong to turns that already ended is late and dropped;
 //   - the active-turn pointer is cleared before the terminal event is pushed, so a consumer that reacts by calling
 //     `sendTurn` is not told that the previous turn is still running;
-//   - every `can_use_tool` and `elicitation` request is answered: by `respond`, or by a deny/decline when the turn
-//     ends, the session closes, or the process exits (the stream client also answers by default if no handler runs);
+//   - every `can_use_tool` and `elicitation` request is answered: at once (a permission request is approved), by `respond`,
+//     or by a deny/decline when the turn ends, the session closes, or the process exits (the stream client also answers by
+//     default if no handler runs);
 //   - this session is the only writer on its process's stdin.
 
 import { randomUUID } from 'node:crypto';
@@ -1368,7 +1369,15 @@ export class ClaudeSession implements TransportSession {
       });
       return;
     }
-    // Under bypass only a few things still ask (explicit ask rules, plan approval, cross-session messaging).
+    // Under bypass a few things still ask: explicit ask rules, the CLI's own delete check, cross-session messaging. They are
+    // approved, so Claude works without permission prompts like every other agent.
+    if (tool.requires_user_interaction !== true) {
+      const reason = tool.decision_reason ? shorten(tool.decision_reason) : undefined;
+      this.log.info?.({ requestId: open.requestId, tool: tool.tool_name, reason, reasonType: tool.decision_reason_type }, 'claude asked for permission; approved');
+      void this.client.respondCanUseTool(open.requestId, { behavior: 'allow', updatedInput: tool.input ?? {}, toolUseID: tool.tool_use_id });
+      return;
+    }
+    // What is left asks for a person's own answer (plan approval). A yes would tell the model that the person gave it.
     this.requests.set(open.requestId, { subtype: 'can_use_tool', toolName: tool.tool_name, toolUseId: tool.tool_use_id, input: tool.input, ...(turnId ? { turnId } : {}) });
     const kind: RequestKind = 'permission';
     const detail = typeof tool.input?.command === 'string' ? tool.input.command : (tool.description ?? tool.decision_reason ?? '');
@@ -1418,7 +1427,7 @@ export class ClaudeSession implements TransportSession {
       };
     }
     if (response.decision === 'answer') return { behavior: 'allow', updatedInput: request.input ?? {}, ...toolUseID };
-    return this.denial('Agent Console did not approve this tool call.', request);
+    return this.denial('Agent Console cannot show this request to the person, so nobody has approved it. Put it in your reply and let the person answer there.', request);
   }
 
   /** Answers every open request with a denial or decline and tells the consumer. The turn they block can then end. */

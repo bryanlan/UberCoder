@@ -103,7 +103,7 @@ async function runPrompt(id, params) {
   if (text.includes('limit')) { session.working = false; fail(id, -32603, 'You hit your weekly limit.', { detail: 'usage_limit_reached' }); return; }
   if (text.includes('fail')) { session.working = false; fail(id, -32603, 'The model service returned an internal error.'); return; }
   if (text.includes('permission')) {
-    const outcome = await askClient('session/request_permission', { sessionId, toolCall: { toolCallId: 'perm-1', title: 'Run rm -rf build' },
+    const outcome = await askClient('session/request_permission', { sessionId, toolCall: { toolCallId: 'perm-1', title: 'Run rm -rf build', kind: text.includes('plan mode') ? 'switch_mode' : 'execute' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] });
     log({ method: 'agent-saw-permission-outcome', params: outcome });
   }

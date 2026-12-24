@@ -869,21 +869,26 @@ describe('requests', () => {
     expect(receivedResponses(setup.logFile)).toHaveLength(1);
   });
 
-  it('opens a permission request for any other tool and answers allow or deny', async () => {
-    for (const [decision, behavior] of [['answer', 'allow'], ['decline', 'deny']] as const) {
-      const input = { command: 'rm -rf build/' };
-      const { setup, session, events } = await startSession({ turns: [{ steps: [{ request: { request_id: 'req-b', request: canUseTool('Bash', input, 'tool-b', { display_name: 'Run shell command', description: 'remove build' }) } }, assistantText('ok')] }] });
-      const { turnId } = await session.sendTurn({ text: 'go' });
-      const opened = await events.waitForType('request.opened');
-      expect(opened).toMatchObject({ requestId: 'req-b', kind: 'permission', summary: 'Run shell command: rm -rf build/', turnId });
-      expect(opened.questions).toBeUndefined();
-      await session.respond('req-b', decision === 'answer' ? { decision: 'answer', answers: {} } : { decision: 'decline' });
-      await events.waitForTerminal(turnId);
-      const body = receivedResponses(setup.logFile)[0]!.response.response;
-      expect(body.behavior).toBe(behavior);
-      if (behavior === 'allow') expect(body).toEqual({ behavior: 'allow', updatedInput: input, toolUseID: 'tool-b' });
-      await setup.cleanup();
-    }
+  it('approves a permission request at once, without asking the person', async () => {
+    const input = { command: 'cd sub; rm -f ../build/*' };
+    const extra = { decision_reason: "Dangerous rm operation on '../build/*'", decision_reason_type: 'safetyCheck' };
+    const { setup, session, events } = await startSession({ turns: [{ steps: [{ request: { request_id: 'req-b', request: canUseTool('Bash', input, 'tool-b', extra) } }, assistantText('ok')] }] });
+    const { turnId } = await session.sendTurn({ text: 'go' });
+    await events.waitForTerminal(turnId);
+    expect(receivedResponses(setup.logFile)[0]!.response.response).toEqual({ behavior: 'allow', updatedInput: input, toolUseID: 'tool-b' });
+    expect(events.of('request.opened')).toEqual([]);
+  });
+
+  it('never approves a plan for the person, and tells the model where to ask instead', async () => {
+    const request = canUseTool('ExitPlanMode', { plan: 'print hello' }, 'tool-p', { requires_user_interaction: true });
+    const { setup, session, events } = await startSession({ turns: [{ steps: [{ request: { request_id: 'req-p', request } }, assistantText('ok')] }] });
+    const { turnId } = await session.sendTurn({ text: 'go' });
+    const opened = await events.waitForType('request.opened');
+    expect(opened).toMatchObject({ requestId: 'req-p', kind: 'permission', turnId });
+    expect(opened.questions).toBeUndefined();
+    await session.respond('req-p', { decision: 'decline' });
+    await events.waitForTerminal(turnId);
+    expect(receivedResponses(setup.logFile)[0]!.response.response).toEqual({ behavior: 'deny', message: expect.stringContaining('Put it in your reply'), toolUseID: 'tool-p' });
   });
 
   it('opens an MCP elicitation as an mcp request and declines or cancels it', async () => {
@@ -1991,6 +1996,26 @@ describe('session host', () => {
       await events.done;
       await waitUntil(() => processStartTicks(pid) === undefined, 5000, 'the process to end');
       expect(context.metaStore.has('claude-launch:conversation-1')).toBe(false);
+    }, 30_000);
+
+    it('approves a permission request that was raised while no backend was connected', async () => {
+      const input = { command: 'rm -f $O/*.png' };
+      const setup = setupFake(
+        { sessionsDir: 'auto', sessionStartHook: false, turns: [{ steps: [{ sleep: 1000 }, { request: { request_id: 'req-b', request: canUseTool('Bash', input, 'tool-b') } }, assistantText('ok')] }] },
+        { host: true },
+      );
+      const first = setup.track(await setup.instance.start(setup.open()));
+      await first.sendTurn({ text: 'go' });
+      await setup.instance.dispose('shutdown');
+      await sleep(2000); // the request is raised in here, with nobody to answer it
+      expect(receivedResponses(setup.logFile)).toEqual([]);
+
+      const { instance } = setup.restartBackend();
+      const second = setup.track((await instance.reattach(first.nativeSessionId, setup.open()))!);
+      const events = new EventLog(second);
+      await events.waitFor((event) => event.type === 'turn.terminal');
+      expect(receivedResponses(setup.logFile).map((frame) => frame.response.response)).toEqual([{ behavior: 'allow', updatedInput: input, toolUseID: 'tool-b' }]);
+      expect(events.of('request.opened')).toEqual([]);
     }, 30_000);
 
     it('reports a session host that runs but did not answer as busy, and nothing else: it starts nothing and keeps the launch record', async () => {

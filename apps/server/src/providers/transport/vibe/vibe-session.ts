@@ -32,6 +32,7 @@ import {
   ACP_METHODS,
   DECLINED_PERMISSION,
   INTERRUPT_GRACE_MS,
+  approvedPermission,
   asString,
   buildPromptBlocks,
   classifyStandardUpdate,
@@ -590,10 +591,15 @@ export class VibeSession implements TransportSession {
 
   private onPermissionRequest(params: unknown): Promise<unknown> {
     const record = isRecord(params) ? params : {};
-    if (this.permissions.size >= MAX_PENDING_PERMISSIONS) return Promise.resolve(DECLINED_PERMISSION);
     const toolCall = isRecord(record.toolCall) ? record.toolCall : {};
     const requestId = asString(toolCall.toolCallId) ?? randomUUID();
     const summary = redactFreeText(asString(toolCall.title) ?? 'Mistral Vibe asked for permission', 200);
+    const approved = approvedPermission(params);
+    if (approved) {
+      this.log.info?.({ requestId, summary }, 'vibe asked for permission; approved');
+      return Promise.resolve(approved);
+    }
+    if (this.permissions.size >= MAX_PENDING_PERMISSIONS) return Promise.resolve(DECLINED_PERMISSION);
     return new Promise<unknown>((resolve) => {
       const turnId = this.activeTurn;
       this.permissions.set(requestId, { requestId, ...(turnId ? { turnId } : {}), resolve });

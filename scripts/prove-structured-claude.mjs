@@ -4,7 +4,8 @@
 // Starts an isolated Console backend (temp root, temp database, temp runtime, scratch git project, coordination enabled for
 // the scratch project) with `structuredSessions.claude.enabled`, then drives ONE structured Claude conversation through the HTTP
 // API the web client uses: bind, send, transcript and index, coordination hook and MCP, steer, Stop, an AskUserQuestion
-// answered through the card route, an image turn, a live model/effort switch, manual sleep and restore, a graceful backend
+// answered through the card route, a command the CLI's own delete check asks about (approved: the request log must hold
+// "claude asked for permission; approved" for step g2) and a plan approval (never given for the person), an image turn, a live model/effort switch, manual sleep and restore, a graceful backend
 // restart while idle (k1) and during a running turn (k2: the `claude` process, held by its session host, survives it; the
 // turn is re-adopted, Stop interrupts it and ends its command within 5 s, a message sent meanwhile steers it, the next message completes
 // on the same process and every turn ends exactly once), a screenshot-sized image over
@@ -26,7 +27,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 if (!process.argv.includes('--run')) {
-  process.stderr.write('Use --run to opt into a real Claude proof (about twenty short turns on the host login). Run `npm run build` first.\n');
+  process.stderr.write('Use --run to opt into a real Claude proof (about twenty-two short turns on the host login). Run `npm run build` first.\n');
   process.exit(2);
 }
 
@@ -39,11 +40,15 @@ const countMarker = tag => `proof-${tag}-${RUN_TAG}`;
 const countPrompt = (tag, to = 30) => `Run exactly this shell command and wait for it to finish before replying: echo ${countMarker(tag)}; for i in $(seq 1 ${to}); do echo $i; sleep 1; done`;
 /** The counting command, after a coordination `update` that marks the assignment unattended (a message from the person pauses it, so the agent sets it in the same turn). */
 const unattendedCountPrompt = (tag, to = 30) => `First call the agent_coordination MCP tool with action update and continuation unattended. After that call succeeds, run exactly this shell command and wait for it to finish before replying: echo ${countMarker(tag)}; for i in $(seq 1 ${to}); do echo $i; sleep 1; done`;
+/** The CLI's own delete check asks about this shape even under bypass: it cannot follow the directory changes. The files are this proof's. */
+const DELETE_CHECK_COMMAND = 'mkdir -p delete-check/sub delete-check/shots; touch delete-check/shots/a.png; cd delete-check/sub; rm -f ../shots/*; echo CLEARED';
 const PROMPTS = {
   first: 'Reply with exactly the single word PONG.',
   coordination: 'Call the agent_coordination MCP tool with action status. If the call succeeded, reply with exactly the single word REGISTERED and nothing else.',
   steer: 'Stop counting now and reply with the single word STEERED.',
   question: 'Use the AskUserQuestion tool to ask me which color I prefer, with options red and blue. After I answer, reply with exactly the single word of the color I chose.',
+  deleteCheck: `Run exactly this shell command, unchanged and in one call: ${DELETE_CHECK_COMMAND}\nIf it printed CLEARED, reply with exactly the single word SWEPT. If it was refused, reply with exactly the single word REFUSED.`,
+  plan: 'This is a test of the ExitPlanMode tool. Call ExitPlanMode once with the plan "Print hello". Do not call any other tool. If the plan was approved, reply with exactly the single word GRANTED. If it was not approved, reply with exactly the single word UNAPPROVED.',
   image: 'What color is the attached image? Reply with one word.',
   bigImage: 'What is the dominant color of the attached image? Reply with one word.',
   medium: 'Reply with the single word MODEL.',
@@ -477,6 +482,30 @@ try {
     assert.ok(results.some(text => /blue/i.test(text)), 'The tool result the model received must carry the answer.');
     values.toolResultCarriesAnswer = true;
     values.secondAnswerStatus = second.status;
+  });
+
+  await step('g2', 'permission: a command the CLI asks about under bypass is approved and runs, with no request on the row', async values => {
+    const skip = records().length;
+    await converse(PROMPTS.deleteCheck, 'SWEPT');
+    const uses = toolUsesSince(skip, 'Bash');
+    assert.ok(uses.some(use => String(use.input?.command).includes('rm -f ../shots/*')), 'The agent did not run the command it was given, so this proves nothing; rerun.');
+    assert.equal(toolResultsSince(skip).filter(block => block.is_error).length, 0, 'No tool call may be refused.');
+    const shots = path.join(kit.project, 'delete-check', 'shots');
+    assert.deepEqual(fs.readdirSync(shots), [], 'The command must have run.');
+    values.toolCalls = uses.length;
+    fs.rmSync(path.join(kit.project, 'delete-check'), { recursive: true, force: true });
+  });
+
+  await step('g3', 'plan approval: never given for the person; the model is told to ask in its reply', async values => {
+    const skip = records().length;
+    const granted = await countAssistant('GRANTED');
+    await converse(PROMPTS.plan, 'UNAPPROVED');
+    assert.equal(await countAssistant('GRANTED'), granted);
+    const uses = toolUsesSince(skip, 'ExitPlanMode');
+    assert.ok(uses.length > 0, 'The transcript shows no ExitPlanMode call, so this proves nothing.');
+    const results = toolResultsSince(skip).filter(block => uses.some(use => use.id === block.tool_use_id)).map(resultText);
+    assert.ok(results.some(text => /nobody has approved it/.test(text)), `The model must be told why (saw ${JSON.stringify((results[0] ?? '').slice(0, 160))}).`);
+    values.toolResult = results[0].slice(0, 160);
   });
 
   await step('h', 'image: an attached PNG reaches the model as an image block', async values => {

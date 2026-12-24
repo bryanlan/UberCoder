@@ -141,6 +141,26 @@ describe('Antigravity ACP transport plugin', () => {
     expect(JSON.parse(recorded.trim())).toEqual(['quota', 'limited', '--subscription', 'google_ai_pro']);
   });
 
+  it('approves a permission request the agent raises, but never a plan', async () => {
+    const { cwd, instance, logFile } = await harness();
+    const session = await instance.start({ conversationId: 'conv-perm', cwd, policy: POLICY });
+    const events = collect(session);
+    await waitFor(() => events.some(e => e.type === 'session.state' && e.state === 'ready'));
+    const outcomes = async () => (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method?: string; params?: unknown })
+      .filter(entry => entry.method === 'agent-saw-permission-outcome').map(entry => entry.params);
+
+    const first = await session.sendTurn({ text: 'needs permission' });
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === first.turnId));
+    expect(await outcomes()).toEqual([{ outcome: { outcome: 'selected', optionId: 'allow' } }]);
+    expect(events.some(e => e.type === 'request.opened')).toBe(false);
+
+    const second = await session.sendTurn({ text: 'needs permission to leave plan mode' });
+    await waitFor(() => events.some(e => e.type === 'request.opened'));
+    await session.respond('perm-1', { decision: 'decline' });
+    await waitFor(() => events.some(e => e.type === 'turn.terminal' && e.turnId === second.turnId));
+    expect((await outcomes())[1]).toEqual({ outcome: { outcome: 'cancelled' } });
+  });
+
   it('cancels a running turn on interrupt', async () => {
     const { cwd, instance } = await harness();
     const session = await instance.start({ conversationId: 'conv-int', cwd, policy: POLICY });
